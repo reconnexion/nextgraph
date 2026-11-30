@@ -1026,12 +1026,21 @@ impl Broker {
     }
 
     #[doc(hidden)]
-    pub fn connect_local(&mut self, peer_pubk: PubKey, user: UserId) -> Result<(), ProtocolError> {
+    pub fn connect_local(
+        &mut self,
+        peer_pubk: PubKey,
+        user: UserId,
+        forwarded_events: ForwardedEvents,
+    ) -> Result<(), ProtocolError> {
         if self.closing {
             return Err(ProtocolError::Closing);
         }
 
-        let (client_cnx, server_cnx) = ConnectionBase::create_local_transport_pipe(user, peer_pubk);
+        let (client_cnx, server_cnx) = ConnectionBase::create_local_transport_pipe(
+            user,
+            peer_pubk,
+            forwarded_events,
+        );
 
         let bpi = BrokerPeerInfo {
             last_peer_advert: None,

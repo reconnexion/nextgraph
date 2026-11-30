@@ -32,7 +32,7 @@ use unique_id::GeneratorFromSeed;
 
 use ng_repo::errors::*;
 use ng_repo::log::*;
-use ng_repo::types::{DirectPeerId, PrivKey, PubKey, UserId, X25519PrivKey};
+use ng_repo::types::{DirectPeerId, Event, OverlayId, PrivKey, PubKey, UserId, X25519PrivKey};
 use ng_repo::utils::sign;
 #[cfg(not(target_arch = "wasm32"))]
 use ng_repo::utils::verify;
@@ -147,7 +147,14 @@ pub struct NoiseFSM {
     config: Option<StartConfig>,
 
     user: Option<UserId>,
+
+    /** Set on the client end of a local transport, ie. for a verifier of the
+     * broker itself: */
+    forwarded_events: Option<ForwardedEvents>,
 }
+
+/// Where the events forwarded to a verifier of the broker are sent.
+pub type ForwardedEvents = mpsc::UnboundedSender<(Event, OverlayId)>;
 
 impl fmt::Debug for NoiseFSM {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -280,6 +287,7 @@ impl NoiseFSM {
             nonce_for_hello: vec![],
             config: None,
             user: None,
+            forwarded_events: None,
         }
     }
 
@@ -1041,33 +1049,49 @@ impl NoiseFSM {
                                 match cm {
                                     ClientMessage::V0(o) => match o.content {
                                         ClientMessageContentV0::ForwardedEvent(event) => {
-                                            let _ = BROKER
-                                                .read()
-                                                .await
-                                                .get_local_broker()?
-                                                .send(LocalBrokerMessage::Deliver {
-                                                    event,
-                                                    overlay,
-                                                    user: self.user_id()?,
-                                                })
-                                                .await;
-                                            return Ok(StepReply::NONE);
+                                            /* If we are a verifier's end of an in-memory pipe,
+                                             * ie we are a headless verifier in ngd, then the
+                                             * verifier may need the verifier's lock, that we hold,
+                                             * to reply: */
+                                            if let Some(events) = &self.forwarded_events {
+                                                let _ = events.unbounded_send((event, overlay));
+                                                return Ok(StepReply::NONE);
+                                            } else {
+                                                let _ = BROKER
+                                                    .read()
+                                                    .await
+                                                    .get_local_broker()?
+                                                    .send(LocalBrokerMessage::Deliver {
+                                                        event,
+                                                        overlay,
+                                                        user: self.user_id()?,
+                                                    })
+                                                    .await;
+                                                return Ok(StepReply::NONE);
+                                            }
                                         }
                                         ClientMessageContentV0::InboxReceive {
                                             msg,
                                             from_queue,
                                         } => {
-                                            let _ = BROKER
-                                                .read()
-                                                .await
-                                                .get_local_broker()?
-                                                .send(LocalBrokerMessage::Inbox {
-                                                    msg,
-                                                    user_id: self.user_id()?,
-                                                    from_queue,
-                                                })
-                                                .await;
-                                            return Ok(StepReply::NONE);
+                                            // FIXME: the broker's own verifiers ignore inbox
+                                            // messages, so a popped one is lost.
+                                            if self.forwarded_events.is_some() {
+                                                log_warn!("Ignoring an inbox message");
+                                                return Ok(StepReply::NONE);
+                                            } else {
+                                                let _ = BROKER
+                                                    .read()
+                                                    .await
+                                                    .get_local_broker()?
+                                                    .send(LocalBrokerMessage::Inbox {
+                                                        msg,
+                                                        user_id: self.user_id()?,
+                                                        from_queue,
+                                                    })
+                                                    .await;
+                                                return Ok(StepReply::NONE);
+                                            }
                                         }
                                         _ => {}
                                     },
@@ -1101,7 +1125,11 @@ pub struct ConnectionBase {
 }
 
 impl ConnectionBase {
-    pub fn create_local_transport_pipe(user: UserId, client_peer_id: DirectPeerId) -> (Self, Self) {
+    pub fn create_local_transport_pipe(
+        user: UserId,
+        client_peer_id: DirectPeerId,
+        forwarded_events: ForwardedEvents,
+    ) -> (Self, Self) {
         let mut client_cnx = Self::new(ConnectionDir::Client, TransportProtocol::Local);
         let mut server_cnx = Self::new(ConnectionDir::Server, TransportProtocol::Local);
 
@@ -1111,7 +1139,7 @@ impl ConnectionBase {
         // SETTING UP THE CLIENT
         client_cnx.sender_tx = Some(sender_tx.clone());
 
-        let fsm = Arc::new(Mutex::new(NoiseFSM::new(
+        let mut fsm_mut = NoiseFSM::new(
             None,
             client_cnx.tp,
             client_cnx.dir.clone(),
@@ -1119,7 +1147,9 @@ impl ConnectionBase {
             sender_tx.clone(),
             None,
             None,
-        )));
+        );
+        fsm_mut.forwarded_events = Some(forwarded_events);
+        let fsm = Arc::new(Mutex::new(fsm_mut));
         client_cnx.fsm = Some(Arc::clone(&fsm));
 
         spawn_and_log_error(Self::read_loop(

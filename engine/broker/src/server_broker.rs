@@ -14,7 +14,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, SystemTime},
 };
 
@@ -34,7 +34,7 @@ use ng_net::{
     app_protocol::*,
     actor::SoS,
     broker::{ClientPeerId, BROKER},
-    connection::NoiseFSM,
+    connection::{ForwardedEvents, NoiseFSM},
     server_broker::IServerBroker,
     types::*,
     utils::{spawn_and_log_error, Receiver, ResultSend, Sender},
@@ -277,6 +277,7 @@ impl ServerBroker {
         credentials: Credentials,
         local_peer_id: DirectPeerId,
         partial_credentials: bool,
+        forwarded_events: ForwardedEvents,
     ) -> Result<Verifier, NgError> {
         let block_storage = self.get_block_storage();
         let path = self.verifier_files_path(user_id);
@@ -317,7 +318,7 @@ impl ServerBroker {
             verifier.connected_broker = BrokerPeerId::Local(local_peer_id);
             // start the local transport connection
             let mut lock = BROKER.write().await;
-            lock.connect_local(peer_id_dh, *user_id)?;
+            lock.connect_local(peer_id_dh, *user_id, forwarded_events)?;
         }
         Ok(verifier)
     }
@@ -328,6 +329,21 @@ impl ServerBroker {
         //log_debug!("usage_stats_storage_flush: flushing storage stats for {}", &user_id);
         let mut lock = self.state.write().await;
         lock.usage_stats_storage_bytes.remove(user_id)
+    }
+
+    /** Applies to a verifier the events forwarded to it.
+     * Can't be done by the read loop of its connection, as the verifier may be
+     * locked while waiting for a response from that very loop.
+     * spawn_and_log_error to the rescue, again! */
+    async fn deliver_forwarded_events(
+        mut events: mpsc::UnboundedReceiver<(Event, OverlayId)>,
+        verifier: Weak<RwLock<DetachableVerifier>>,
+    ) -> ResultSend<()> {
+        while let Some((event, overlay)) = events.next().await {
+            let Some(verifier) = verifier.upgrade() else { break };
+            verifier.write().await.verifier.deliver(event, overlay).await;
+        }
+        Ok(())
     }
 
     /// Creates, loads and registers a new verifier for that user.
@@ -346,8 +362,15 @@ impl ServerBroker {
             // Drop the lock before going further:
             BROKER.read().await.get_server_peer_id()
         };
+        let (events_tx, events_rx) = mpsc::unbounded();
         let verifier = self
-            .new_verifier_from_credentials(user_id, credentials.clone(), local_peer_id, false)
+            .new_verifier_from_credentials(
+                user_id,
+                credentials.clone(),
+                local_peer_id,
+                false,
+                events_tx,
+            )
             .await;
         if verifier.is_err() {
             log_err!(
@@ -368,12 +391,17 @@ impl ServerBroker {
         verifier.sync().await;
         let session = DetachableVerifier { detach, attached, verifier };
         let mut write_lock = self.state.write().await;
-        Ok(Arc::clone(
+        let verifier = Arc::clone(
             write_lock
                 .verifiers
                 .entry(*user_id)
                 .or_insert(Arc::new(RwLock::new(session))),
-        ))
+        );
+        spawn_and_log_error(Self::deliver_forwarded_events(events_rx,
+            /* Will forward until the verifier is gone, but not
+             * prevent it to go. */
+            Arc::downgrade(&verifier)));
+        Ok(verifier)
     }
 
     /** Create the initial settings document for that user and service.
@@ -577,7 +605,13 @@ impl IServerBroker for ServerBroker {
         let user_id = user_privkey.to_pub();
         let mut creds = Credentials::new_partial(&user_privkey);
         let mut verifier = self
-            .new_verifier_from_credentials(&user_id, creds.clone(), *broker_id, true)
+            .new_verifier_from_credentials(
+                &user_id,
+                creds.clone(),
+                *broker_id,
+                true,
+                mpsc::unbounded().0, // Not connected by this call
+            )
             .await?;
         let _site = SiteV0::create_personal(user_privkey.clone(), &mut verifier)
             .await
@@ -598,7 +632,8 @@ impl IServerBroker for ServerBroker {
         {
             let mut lock = BROKER.write().await;
             let peer_id_dh = creds.peer_priv_key.to_pub().to_dh_from_ed();
-            lock.connect_local(peer_id_dh, user_id)?;
+            // This verifier is not kept, so the forwarded events are dropped:
+            lock.connect_local(peer_id_dh, user_id, mpsc::unbounded().0)?;
         }
         let _res = verifier.send_outbox().await;
         if _res.is_err() {
