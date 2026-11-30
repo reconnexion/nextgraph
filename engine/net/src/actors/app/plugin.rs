@@ -30,20 +30,20 @@
  *
  * Plugin messages:
  *
- * - PluginRegister, as a AppMessage, from a headless (app) client to the broker, to let the broker
+ * - PluginRegister (an AppMessage) from a headless (app) client to the broker, to let the broker
  *   know that this client can respond to requests; To prevent a plugin to hijack messages of
  *   another, the association between plugin names and clients' peer-ids is recorded and vetted by
  *   the broker's admin;
- * - PluginReq, as either a ClientMessage or an AppMessage, from the originator to the broker
+ * - PluginReq (either a ClientMessage or an AppMessage) from the originator to the broker
  *   or forwarded from the broker to the final recipient;
  *   A single actor (this one) manages those two cases and adapt its behavior depending on
  *   circumstances, to avoid code duplication;
- * - PluginResp, as either a ClientMessage or an AppMessage, carrying the response from the
+ * - PluginResp (either a ClientMessage or an AppMessage) carrying the response from the
  *   headless plugin in the other direction;
- * - PluginNotify, as an AppMessage, from the broker to a plugin (answered with an EmptyResponse
- *   once handed to the local handler);
- * - PluginUserState, as an AppMessage, from a plugin to the broker, to get the state of one of
- *   its users; answered with PluginUserStateResp.
+ * - PluginUserState (AppMessage) from a plugin to the broker, to get the state of one of
+ *   its users; answered with PluginUserStateResp;
+ * - PluginSetUserState (AppMessage) from a plugin to the broker, to set the status (and
+ *   state) of one of its users; answered with PluginSetUserStateResp.
  */
 
 use std::sync::Arc;
@@ -152,7 +152,7 @@ impl EActor for Actor<'_, AppPluginRegister, AppPluginRegisterResp> {
     }
 }
 
-/// PluginUserState, from a plugin to the broker (as an AppMessage).
+/// PluginUserState, from a plugin to the broker (an AppMessage).
 
 impl AppPluginUserState {
     pub fn get_actor(&self, id: i64) -> Box<dyn EActor> {
@@ -241,11 +241,100 @@ impl EActor for Actor<'_, AppPluginUserState, AppPluginUserStateResp> {
     }
 }
 
-/// PluginReq, ether from a client (as a ClientRequest) or an (headless) app
-/// (as an AppRequest). The same actor (in actors/app/) is used in both cases.
-/// Contrary to every other non-stream requests, this one can also originates from
-/// the broker, when forwarding to the final recipient (a headless plugin); And
-/// same is true of the PluginResp too.
+/// PluginSetUserState, from a plugin to the broker (AppMessage).
+
+impl AppPluginSetUserState {
+    pub fn get_actor(&self, id: i64) -> Box<dyn EActor> {
+        Actor::<AppPluginSetUserState, AppPluginSetUserStateResp>::new_responder(id)
+    }
+}
+
+impl TryFrom<ProtocolMessage> for AppPluginSetUserState {
+    type Error = ProtocolError;
+    fn try_from(msg: ProtocolMessage) -> Result<Self, Self::Error> {
+        if let AppMessageContentV0::PluginSetUserState(req) = msg.try_into()? {
+            Ok(req)
+        } else {
+            log_debug!("INVALID AppMessageContentV0::PluginSetUserState");
+            Err(ProtocolError::InvalidValue)
+        }
+    }
+}
+
+impl From<AppPluginSetUserState> for ProtocolMessage {
+    fn from(req: AppPluginSetUserState) -> ProtocolMessage {
+        AppMessageContentV0::PluginSetUserState(req).into()
+    }
+}
+
+impl TryFrom<ProtocolMessage> for AppPluginSetUserStateResp {
+    type Error = ProtocolError;
+    fn try_from(msg: ProtocolMessage) -> Result<Self, Self::Error> {
+        if let AppMessageContentV0::PluginSetUserStateResp(res) = msg.try_into()? {
+            Ok(res)
+        } else {
+            log_debug!("INVALID AppMessageContentV0::PluginSetUserStateResp");
+            Err(ProtocolError::InvalidValue)
+        }
+    }
+}
+
+impl From<AppPluginSetUserStateResp> for AppMessage {
+    fn from(res: AppPluginSetUserStateResp) -> AppMessage {
+        AppMessage::V0(AppMessageV0 {
+            id: 0,
+            result: 0,
+            content: AppMessageContentV0::PluginSetUserStateResp(res),
+        })
+    }
+}
+
+impl From<AppPluginSetUserStateResp> for ProtocolMessage {
+    fn from(res: AppPluginSetUserStateResp) -> ProtocolMessage {
+        let msg: AppMessage = res.into();
+        msg.into()
+    }
+}
+
+impl Actor<'_, AppPluginSetUserState, AppPluginSetUserStateResp> {}
+
+#[async_trait::async_trait]
+impl EActor for Actor<'_, AppPluginSetUserState, AppPluginSetUserStateResp> {
+    async fn respond(
+        &mut self,
+        msg: ProtocolMessage,
+        fsm: Arc<Mutex<NoiseFSM>>,
+    ) -> Result<(), ProtocolError> {
+        let req = AppPluginSetUserState::try_from(msg)?;
+        let remote = {
+            let lock = fsm.lock().await;
+            *lock.remote_peer()
+        };
+        let res = match remote {
+            None => Err(ServerError::BrokerError),
+            Some(remote) => {
+                let sb = BROKER.read().await.get_server_broker()?;
+                let lock = sb.read().await;
+                lock.app_plugin_set_user_state(req, &remote).await
+            }
+        };
+        let app_message: AppMessage = match res {
+            Err(e) => e.into(),
+            Ok(o) => o.into(),
+        };
+        fsm.lock()
+            .await
+            .send_in_reply_to(app_message.into(), self.id())
+            .await?;
+        Ok(())
+    }
+}
+
+/** PluginReq, ether from a client (as a ClientRequest) or a headless app
+ * (as an AppRequest). The same actor (in actors/app/) is used in both cases.
+ * Contrary to every other non-stream requests, PluginReq and PluginResp can
+ * also originates from the broker, when forwarding to the final recipient
+ * (a headless plugin). */
 
 impl PluginReq {
     pub fn get_actor(&self, id: i64) -> Box<dyn EActor> {

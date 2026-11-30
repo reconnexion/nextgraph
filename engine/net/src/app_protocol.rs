@@ -1049,11 +1049,26 @@ pub struct UserState {
     pub plugin_state: Vec<u8>,
 }
 
+/** Flags used to record the current status of a service user state (regarding
+ * the service establishment. */
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ServiceUserStatus {
+    /// The plugin has something to look at in the settings document:
+    Dirty,
+    /// The plugin has read the last version of the settings, and is working on it:
+    Acknowledged,
+    /// The service is established:
+    Established,
+    /** The plugin is done, but the service could not be established with the
+     * current settings: */
+    Failed,
+}
+
 /// A UserState along with the flags stored in its key:
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HydratedUserState {
     pub activated: bool,
-    pub dirty: bool,
+    pub status: ServiceUserStatus,
     pub content: UserState,
 }
 
@@ -1067,6 +1082,22 @@ pub struct AppPluginUserState {
 pub enum AppPluginUserStateResp {
     /// None if that user never activated the service:
     V0(Option<HydratedUserState>),
+}
+
+/// Sent by a plugin to set the status of one of its users:
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AppPluginSetUserState {
+    pub user_id: UserId,
+    /// Any status but Dirty:
+    pub status: ServiceUserStatus,
+    /// Replaces the former one, if given:
+    pub plugin_state: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum AppPluginSetUserStateResp {
+    /// False if refused because the status is Dirty again:
+    V0(bool),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

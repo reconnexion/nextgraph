@@ -27,3 +27,5 @@ pub mod client_event;
 pub mod service_list;
 
 pub mod service_set_activated;
+
+pub mod service_settings_changed;

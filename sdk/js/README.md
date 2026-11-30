@@ -77,8 +77,10 @@ entrust the credentials of user to an ngd server. coming soon
 - `ng.admin_create_user(0)` creates a new user on the server, and populates their 3P stores. `0` is the session_id to use for admin SDK calls. returns the user_id
 - the other admin functions (`ng.admin_modify_user` etc) can also be called with 0 as the session id.
 - `ng.session_headless_start(user_id)` starts a new session for the user. returns the session info, including the session_id
-- `ng.plugin_register(service_name, request_handler, notify_callback)` connect to ngd as a service plugin
+- `ng.plugin_register(service_name, request_handler)` connect to ngd as a service plugin. `request_handler(caller, service_name, request)` also receives the requests of ngd itself, as caller `"Broker"`: `{method: "statusChange", status}` and `{method: "userStateChanged", user_id}`
 - `ng.plugin_user_state(user_id)` for a connected plugin, retrieve that user state
+- `ng.plugin_set_user_state(user_id, status, plugin_state)` for a connected plugin, set the status of that user (`"Acknowledged"`, `"Established"` or `"Failed"`) and optionally replace their plugin state by the passed `Uint8Array`. Returns false if refused because the user changed their settings since last acknowledgment.
+- `ng.service_plugin_settings_changed(session_id, service_name)` for a client to tell that the settings of a service were edited. Returns its status once the plugin had a chance to look at them (Still `"Dirty"` or `"Acknowledged"`, `"Estalished"` or `"Failed"`).
 - `ng.sparql_query(session_id, "[SPARQL query]", base, nuri)` returns or:
     - for SELECT queries: a JSON Sparql Query Result as a Javascript object. [SPARQL Query Results JSON Format](https://www.w3.org/TR/sparql11-results-json/)
     - for CONSTRUCT queries: a list of quads in the format [RDF-JS data model](http://rdf.js.org/data-model-spec/) that can be used as ingress to RDFjs lib.

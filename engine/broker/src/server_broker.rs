@@ -956,6 +956,31 @@ impl IServerBroker for ServerBroker {
         Ok(AppPluginUserStateResp::V0(user_state))
     }
 
+    async fn app_plugin_set_user_state(
+        &self,
+        req: AppPluginSetUserState,
+        peer_id: &DirectPeerId,
+    ) -> Result<AppPluginSetUserStateResp, ServerError> {
+        // Only the user can dirty their state:
+        if req.status == ServiceUserStatus::Dirty {
+            return Err(ServerError::InvalidRequest);
+        }
+        /* A plugin only sets the states of its own service.
+         * TODO: to support a single plugin managing several services, pass
+         * service_name as argument and just verify here. */
+        let service_name = self
+            .service_name_of_peer(peer_id)
+            .await
+            .ok_or(ServerError::PluginNotFound)?;
+        let done = self.storage.service_plugin_set_status_for_user(
+            &service_name,
+            &req.user_id,
+            req.status,
+            req.plugin_state.as_ref(),
+        )?;
+        Ok(AppPluginSetUserStateResp::V0(done))
+    }
+
     async fn app_plugin_start_serving(&self, peer_id: &DirectPeerId, service_name: &String) {
         let mut state = self.state.write().await;
         // Replace any previous registration, of this name or by this peer, mercilessly:
@@ -1301,11 +1326,13 @@ impl IServerBroker for ServerBroker {
                     service_name, serving,
                     activated: user_state.activated,
                     settings_nuri: Some(user_state.content.settings_nuri),
+                    status: Some(user_state.status),
                 },
                 None => AvailableService {
                     service_name, serving,
                     activated: false,
                     settings_nuri: None,
+                    status: None,
                 },
             }
         }).collect())
@@ -1428,5 +1455,35 @@ impl IServerBroker for ServerBroker {
             Err(ServerError::PluginNotFound) => Ok(()),
             res => res,
         }
+    }
+
+    /** Notify the plugin. Best effort, ignores the answer but wait for it.
+     * The real answer is in the user state flags: Acknowledged or still Dirty? */
+    async fn service_plugin_user_state_changed(
+        &self,
+        service_name: &String,
+        user_id: &UserId,
+    ) -> Result<ServiceUserStatus, ServerError> {
+        // 1. Flag the state before the plugin looks at the settings
+        self.storage.service_plugin_set_dirty_for_user(service_name, user_id)?;
+        // 2. Tell the plugin. If it is offline, the state stays dirty
+        let request = PluginReq {
+            service_name: service_name.clone(),
+            // The user id needs no escaping:
+            request_payload: format!(
+                r#"{{"method":"settingsChanged","user_id":"{user_id}"}}"#
+            ),
+            caller: None,
+        };
+        match self.plugin_request_forward(request, PluginCaller::Broker).await {
+            Ok(_) | Err(ServerError::PluginNotFound) => (),
+            Err(e) => return Err(e),
+        }
+        // 3. Report where the plugin stands
+        let user_state = self
+            .storage
+            .service_plugin_get_user_state(service_name, user_id)?
+            .ok_or(ServerError::NotFound)?;
+        Ok(user_state.status)
     }
 }

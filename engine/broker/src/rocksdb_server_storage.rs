@@ -22,7 +22,7 @@ use ng_repo::object::Object;
 use ng_repo::store::Store;
 use ng_repo::types::*;
 
-use ng_net::app_protocol::HydratedUserState;
+use ng_net::app_protocol::{HydratedUserState, ServiceUserStatus};
 use ng_net::types::*;
 
 use ng_storage_rocksdb::block_storage::RocksDbBlockStorage;
@@ -877,6 +877,7 @@ impl RocksDbServerStorage {
         }
     }
 
+    /** Create a new user state, fails if it exists already. */
     pub(crate) fn service_plugin_set_user_state(
         &self,
         service_name: &String,
@@ -897,5 +898,25 @@ impl RocksDbServerStorage {
         activated: bool,
     ) -> Result<HydratedUserState, StorageError> {
         UserStates::set_activated(&self.core_storage, service_name, user_id, activated)
+    }
+
+    /// Flag the state of an activated user as dirty.
+    pub(crate) fn service_plugin_set_dirty_for_user(
+        &self,
+        service_name: &String,
+        user_id: &UserId,
+    ) -> Result<(), StorageError> {
+        UserStates::set_dirty(&self.core_storage, service_name, user_id)
+    }
+
+    /// See UserStates::set_status.
+    pub(crate) fn service_plugin_set_status_for_user(
+        &self,
+        service_name: &String,
+        user_id: &UserId,
+        status: ServiceUserStatus,
+        plugin_state: Option<&Vec<u8>>,
+    ) -> Result<bool, StorageError> {
+        UserStates::set_status(&self.core_storage, service_name, user_id, status, plugin_state)
     }
 }

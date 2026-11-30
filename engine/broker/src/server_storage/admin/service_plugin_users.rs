@@ -6,18 +6,19 @@
  * The key for that user-state value is composed of:
  * - 'S' (uppercase, distinct from the lowercase 's' used for the service plugin themselves);
  * - blake3 of the service name;
- * - activation flag 'E' (activated) or 'D' (deactivated);
- * - user-state readiness flag 'F' (functional) or 'D' (dirty);
+ * - activation flag '1' (activated) or '0' (deactivated);
+ * - status 'D' (dirty), 'K' (acknowledged), 'E' (established) or 'X' (failed), see
+ *   ServiceUserStatus;
  * - the user_id.
- * The readiness flag makes it possible to quickly scoop up all dirty states for a given service
- * (comes handy during plugin startup). */
+ * The status makes it possible to quickly scoop up all states needing attention for a given
+ * service (comes handy during plugin startup). */
 use serde_bare::{from_slice, to_vec};
 use ng_repo::errors::StorageError;
 use ng_repo::kcv_storage::{KCVStorage, ReadTransaction, WriteTransaction};
 use ng_repo::log::*;
 use ng_repo::object::{USER_ID_SIZE, BLAKE3_HASH_SIZE};
 use ng_repo::types::UserId;
-use ng_net::app_protocol::{HydratedUserState, UserState};
+use ng_net::app_protocol::{HydratedUserState, ServiceUserStatus, UserState};
 
 /// Storage of the user states:
 pub struct UserStates;
@@ -25,25 +26,39 @@ pub struct UserStates;
 impl UserStates {
     const PREFIX: u8 = b'S';
     const KEY_LEN: usize = BLAKE3_HASH_SIZE + 1 + 1 + USER_ID_SIZE; // Plus the prefix
-    const ACTIVATED: u8 = b'E';
-    const DEACTIVATED: u8 = b'D';
-    const FUNCTIONAL: u8 = b'F';
-    const DIRTY: u8 = b'D';
+    const ACTIVATED: u8 = b'1';
+    const DEACTIVATED: u8 = b'0';
+    const STATUSES: [ServiceUserStatus; 4] = [
+        ServiceUserStatus::Dirty,
+        ServiceUserStatus::Acknowledged,
+        ServiceUserStatus::Established,
+        ServiceUserStatus::Failed,
+    ];
 
     fn activated_to_byte(activated: bool) -> u8 {
         if activated { Self::ACTIVATED } else { Self::DEACTIVATED }
     }
 
-    fn dirty_to_byte(dirty: bool) -> u8 {
-        if dirty { Self::DIRTY } else { Self::FUNCTIONAL }
+    fn status_to_byte(status: ServiceUserStatus) -> u8 {
+        match status {
+            ServiceUserStatus::Dirty => b'D',
+            ServiceUserStatus::Acknowledged => b'K',
+            ServiceUserStatus::Established => b'E',
+            ServiceUserStatus::Failed => b'X',
+        }
     }
 
     // Returns the key without the PREFIX
-    fn key(service_name: &String, user_id: &UserId, activated: bool, dirty: bool) -> Vec<u8> {
+    fn key(
+        service_name: &String,
+        user_id: &UserId,
+        activated: bool,
+        status: ServiceUserStatus,
+    ) -> Vec<u8> {
         let mut v = Vec::with_capacity(Self::KEY_LEN);
         v.extend_from_slice(blake3::hash(service_name.as_bytes()).as_bytes());
         v.push(Self::activated_to_byte(activated));
-        v.push(Self::dirty_to_byte(dirty));
+        v.push(Self::status_to_byte(status));
         v.extend_from_slice(&to_vec(user_id).unwrap());
         v
     }
@@ -56,11 +71,11 @@ impl UserStates {
         user_id: &UserId,
     ) -> Result<HydratedUserState, StorageError> {
         for activated in [false, true] {
-            for dirty in [false, true] {
-                let k = Self::key(service_name, user_id, activated, dirty);
+            for status in Self::STATUSES {
+                let k = Self::key(service_name, user_id, activated, status);
                 match tx.get(Self::PREFIX, &k, None, &None) {
                     Ok(v) => {
-                        return Ok(HydratedUserState { activated, dirty, content: from_slice(&v)? });
+                        return Ok(HydratedUserState { activated, status, content: from_slice(&v)? });
                     }
                     Err(StorageError::NotFound) => (),
                     Err(e) => return Err(e),
@@ -100,14 +115,71 @@ impl UserStates {
                     if activated { "activated" } else { "deactivated" });
             } else {
                 let old_key =
-                    Self::key(service_name, user_id, user_state.activated, user_state.dirty);
-                let new_key = Self::key(service_name, user_id, activated, true);
+                    Self::key(service_name, user_id, user_state.activated, user_state.status);
+                let new_key =
+                    Self::key(service_name, user_id, activated, ServiceUserStatus::Dirty);
                 Self::change_key(tx, &old_key, &new_key)?;
             }
             previous = Some(user_state);
             Ok(())
         })?;
         previous.ok_or(StorageError::NotFound)
+    }
+
+    /** Flag as dirty the state of an activated user.
+     * Err out if there is no such state. */
+    pub fn set_dirty(
+        storage: &dyn KCVStorage,
+        service_name: &String,
+        user_id: &UserId,
+    ) -> Result<(), StorageError> {
+        storage.write_transaction(&mut |tx| {
+            let user_state = Self::find(tx, service_name, user_id)?;
+            if !user_state.activated {
+                return Err(StorageError::NotFound);
+            }
+            if user_state.status != ServiceUserStatus::Dirty {
+                let old_key = Self::key(service_name, user_id, true, user_state.status);
+                let new_key = Self::key(service_name, user_id, true, ServiceUserStatus::Dirty);
+                Self::change_key(tx, &old_key, &new_key)?;
+            }
+            Ok(())
+        })
+    }
+
+    /** Set the status, and the plugin state if given, on behalf of the plugin.
+     * A dirty state can only be acknowledged, so that any change since last
+     * acknowledgment force the plugin to restart service establishment.
+     * Returns false if refused for that reason.
+     * Err out if there is no such state. */
+    pub fn set_status(
+        storage: &dyn KCVStorage,
+        service_name: &String,
+        user_id: &UserId,
+        status: ServiceUserStatus,
+        plugin_state: Option<&Vec<u8>>,
+    ) -> Result<bool, StorageError> {
+        let mut done = false;
+        storage.write_transaction(&mut |tx| {
+            let mut user_state = Self::find(tx, service_name, user_id)?;
+            done = user_state.status != ServiceUserStatus::Dirty
+                || status == ServiceUserStatus::Acknowledged;
+            if !done {
+                return Ok(());
+            }
+            let activated = user_state.activated;
+            let old_key = Self::key(service_name, user_id, activated, user_state.status);
+            if let Some(plugin_state) = plugin_state {
+                user_state.content.plugin_state = plugin_state.clone();
+                tx.put(Self::PREFIX, &old_key, None, &to_vec(&user_state.content)?, &None)?;
+            }
+            if status != user_state.status {
+                let new_key = Self::key(service_name, user_id, activated, status);
+                Self::change_key(tx, &old_key, &new_key)?;
+            }
+            Ok(())
+        })?;
+        Ok(done)
     }
 
     /** Create a new user state (activated, dirty).
@@ -129,12 +201,12 @@ impl UserStates {
                 log_err!("UserStates: create: user state already exist for service {service_name} and user {user_id}");
                 return Err(StorageError::AlreadyExists);
             }
-            let k = Self::key(service_name, user_id, true, true);
+            let k = Self::key(service_name, user_id, true, ServiceUserStatus::Dirty);
             tx.put(Self::PREFIX, &k, None, &v, &None)
         })?;
         Ok(HydratedUserState {
             activated: true,
-            dirty: true,
+            status: ServiceUserStatus::Dirty,
             content: user_state,
         })
     }

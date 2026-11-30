@@ -2355,7 +2355,26 @@ pub async fn plugin_register(
     Ok(serde_wasm_bindgen::to_value(&status).unwrap())
 }
 
-/// For a registered plugin: resolves to `{activated, dirty, content: {settings_nuri,
+/// For a registered plugin: set the status ("Acknowledged", "Established" or "Failed") of that
+/// user, and replace their plugin state if one is given. Resolves to false if refused because the
+/// user changed their settings again (only "Acknowledged" is then accepted).
+#[cfg(wasmpack_target = "nodejs")]
+#[wasm_bindgen]
+pub async fn plugin_set_user_state(
+    user_id: String,
+    status: JsValue,
+    plugin_state: Option<Vec<u8>>,
+) -> Result<bool, String> {
+    let user_id = decode_key(&user_id)
+        .map_err(|_| "plugin_set_user_state: invalid user_id".to_string())?;
+    let status = serde_wasm_bindgen::from_value::<ServiceUserStatus>(status)
+        .map_err(|_| "plugin_set_user_state: invalid status".to_string())?;
+    nextgraph::local_broker::plugin_set_user_state(user_id, status, plugin_state)
+        .await
+        .map_err(|e: NgError| e.to_string())
+}
+
+/// For a registered plugin: resolves to `{activated, status, content: {settings_nuri,
 /// plugin_state}}` for that user (as passed to session_headless_start), or `undefined` if they
 /// never activated the service.
 #[cfg(wasmpack_target = "nodejs")]
@@ -2438,6 +2457,21 @@ pub async fn service_plugin_call(
             .map_err(|e: NgError| e.to_string())?;
     js_sys::JSON::parse(&response_payload)
         .map_err(|_| "service_plugin_call: Cannot JSON-parse the plugin response".to_string())
+}
+
+/// Tell that the settings of a service have been edited. Resolves to its status once the plugin
+/// had a chance to look at them.
+#[wasm_bindgen]
+pub async fn service_plugin_settings_changed(
+    session_id: JsValue,
+    service_name: String,
+) -> Result<JsValue, String> {
+    let session_id: u64 = serde_wasm_bindgen::from_value::<u64>(session_id)
+        .map_err(|_| "service_plugin_settings_changed: Deserialization error of session_id".to_string())?;
+    let status = nextgraph::local_broker::service_plugin_settings_changed(session_id, service_name)
+        .await
+        .map_err(|e: NgError| e.to_string())?;
+    Ok(serde_wasm_bindgen::to_value(&status).unwrap())
 }
 
 /// Ask for the list of services that are available for the calling user

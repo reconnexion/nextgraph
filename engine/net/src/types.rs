@@ -2801,6 +2801,8 @@ pub enum AppMessageContentV0 {
     PluginNotify(PluginNotify),   // only from Broker to plugin
     PluginUserState(AppPluginUserState),
     PluginUserStateResp(AppPluginUserStateResp),
+    PluginSetUserState(AppPluginSetUserState),
+    PluginSetUserStateResp(AppPluginSetUserStateResp),
 }
 
 /// AppMessageV0
@@ -2843,10 +2845,12 @@ impl AppMessage {
                 | AppMessageContentV0::EmptyResponse
                 | AppMessageContentV0::PluginRegisterResp(_)
                 | AppMessageContentV0::PluginUserStateResp(_)
+                | AppMessageContentV0::PluginSetUserStateResp(_)
                 | AppMessageContentV0::PluginResp(_) =>
                     panic!("it is not a request"),
                 AppMessageContentV0::PluginRegister(req) => req.get_actor(*id),
                 AppMessageContentV0::PluginUserState(req) => req.get_actor(*id),
+                AppMessageContentV0::PluginSetUserState(req) => req.get_actor(*id),
                 AppMessageContentV0::PluginReq(req) => req.get_actor(*id),
                 AppMessageContentV0::PluginNotify(req) => req.get_actor(*id),
             },
@@ -2872,7 +2876,7 @@ impl From<AppMessage> for ProtocolMessage {
 
 /// The caller of a PluginReq can be a normal client or another plugin:
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum PluginCaller { User(UserId), Plugin(String) }
+pub enum PluginCaller { User(UserId), Plugin(String), Broker }
 
 /// The broker will wait that long for a plugin to answer a PluginReq:
 pub const PLUGIN_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -2925,6 +2929,12 @@ pub struct ServiceListReq {}
 pub struct ServiceSetActivatedReq {
     pub service_name: String,
     pub creds: Option<Creds>, // Some for activating, None for deactivating
+}
+
+/// The user tells they have edited the settings of a service:
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ServiceSettingsChangedReq {
+    pub service_name: String,
 }
 
 //
@@ -3418,6 +3428,7 @@ pub struct AvailableService {
     pub serving: bool,  // If the plugin is enabled and connected
     pub activated: bool,
     pub settings_nuri: Option<String>,
+    pub status: Option<ServiceUserStatus>, // None if never activated
 }
 
 //
@@ -4211,6 +4222,7 @@ pub enum ClientRequestContentV0 {
     PluginReq(PluginReq),
     ServiceListReq(ServiceListReq),
     ServiceSetActivatedReq(ServiceSetActivatedReq),
+    ServiceSettingsChangedReq(ServiceSettingsChangedReq),
 }
 
 impl ClientRequestContentV0 {
@@ -4231,6 +4243,7 @@ impl ClientRequestContentV0 {
             ClientRequestContentV0::PluginReq(_a) => {}
             ClientRequestContentV0::ServiceListReq(_a) => {}
             ClientRequestContentV0::ServiceSetActivatedReq(_a) => {}
+            ClientRequestContentV0::ServiceSettingsChangedReq(_a) => {}
             _ => unimplemented!(),
         }
     }
@@ -4288,6 +4301,7 @@ impl ClientRequest {
                 ClientRequestContentV0::PluginReq(r) => r.get_actor(self.id()),
                 ClientRequestContentV0::ServiceListReq(r) => r.get_actor(self.id()),
                 ClientRequestContentV0::ServiceSetActivatedReq(r) => r.get_actor(self.id()),
+                ClientRequestContentV0::ServiceSettingsChangedReq(r) => r.get_actor(self.id()),
                 _ => unimplemented!(),
             },
         }
@@ -4435,6 +4449,7 @@ pub enum ClientResponseContentV0 {
     RepoPinStatus(RepoPinStatus),
     PluginResp(PluginResp),
     ServiceList(Vec<AvailableService>),
+    ServiceUserStatus(ServiceUserStatus),
 }
 
 /// Response to a `ClientRequest`

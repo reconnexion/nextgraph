@@ -3044,7 +3044,7 @@ pub async fn plugin_register(
     Ok(status)
 }
 
-/// For a registered plugin: the state of one of its users, if they ever activated the service.
+/// From a plugin, to get the state of that user.
 pub async fn plugin_user_state(user_id: UserId) -> Result<Option<HydratedUserState>, NgError> {
     let broker = get_broker()?.read().await;
     let response = broker
@@ -3053,6 +3053,34 @@ pub async fn plugin_user_state(user_id: UserId) -> Result<Option<HydratedUserSta
     drop(broker); // Free the lock on LOCAL_BROKER
     let AppPluginUserStateResp::V0(user_state) = response.await?;
     Ok(user_state)
+}
+
+/** From a plugin, to set the status and optionally the state of that user.
+ * Refuse with `false` if the state is dirty. */
+pub async fn plugin_set_user_state(
+    user_id: UserId,
+    status: ServiceUserStatus,
+    plugin_state: Option<Vec<u8>>,
+) -> Result<bool, NgError> {
+    let broker = get_broker()?.read().await;
+    let response = broker
+        .prepare_request_headless(AppPluginSetUserState {
+            user_id,
+            status,
+            plugin_state,
+        })
+        .await?;
+    drop(broker); // Free the lock on LOCAL_BROKER
+    let AppPluginSetUserStateResp::V0(done) = response.await?;
+    Ok(done)
+}
+
+/// Return the current status of the current user's state for this service.
+pub async fn service_plugin_settings_changed(
+    session_id: u64,
+    service_name: String,
+) -> Result<ServiceUserStatus, NgError> {
+    session_client_request(session_id, ServiceSettingsChangedReq { service_name }).await
 }
 
 /// Sends `req` to the broker the session's verifier is connected to, and waits for a
