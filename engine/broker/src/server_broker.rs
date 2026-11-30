@@ -1263,6 +1263,8 @@ impl IServerBroker for ServerBroker {
         user_id: &UserId,
         credentials: &Credentials,
     ) -> Result<(), ServerError> {
+        // FIXME: on reactivation, the flag is set before the credentials are stored:
+        // if that fails the service stays activated, and retrying is a no-op.
         let settings_nuri =
             match self.storage.service_plugin_set_activated_for_user(service_name, user_id, true) {
                 Ok(prev) => {
