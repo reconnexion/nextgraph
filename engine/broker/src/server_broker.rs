@@ -702,6 +702,12 @@ impl IServerBroker for ServerBroker {
 
         if req.command().is_stream() {
             let res = session.verifier.app_request_stream(req).await;
+            // The stream may never end, and other requests need the verifier:
+            drop(session);
+            // FIXME: this returns only when the stream ends, and meanwhile the
+            // connection's read_loop, which awaits us, reads no other message. So a
+            // client can send nothing more on a connection it has subscribed on.
+            // Forwarding the stream from a spawned task would avoid this.
 
             match res {
                 Err(e) => {
