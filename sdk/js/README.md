@@ -78,6 +78,7 @@ entrust the credentials of user to an ngd server. coming soon
 - the other admin functions (`ng.admin_modify_user` etc) can also be called with 0 as the session id.
 - `ng.session_headless_start(user_id)` starts a new session for the user. returns the session info, including the session_id
 - `ng.plugin_register(service_name, request_handler, notify_callback)` connect to ngd as a service plugin
+- `ng.plugin_user_state(user_id)` for a connected plugin, retrieve that user state
 - `ng.sparql_query(session_id, "[SPARQL query]", base, nuri)` returns or:
     - for SELECT queries: a JSON Sparql Query Result as a Javascript object. [SPARQL Query Results JSON Format](https://www.w3.org/TR/sparql11-results-json/)
     - for CONSTRUCT queries: a list of quads in the format [RDF-JS data model](http://rdf.js.org/data-model-spec/) that can be used as ingress to RDFjs lib.

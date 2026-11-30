@@ -905,6 +905,22 @@ impl IServerBroker for ServerBroker {
         Ok(AppPluginRegisterResp::V0 { status: serv.status })
     }
 
+    async fn app_plugin_user_state(
+        &self,
+        req: AppPluginUserState,
+        peer_id: &DirectPeerId,
+    ) -> Result<AppPluginUserStateResp, ServerError> {
+        // A plugin only gets the states of its own service:
+        let service_name = self
+            .service_name_of_peer(peer_id)
+            .await
+            .ok_or(ServerError::PluginNotFound)?;
+        let user_state = self
+            .storage
+            .service_plugin_get_user_state(&service_name, &req.user_id)?;
+        Ok(AppPluginUserStateResp::V0(user_state))
+    }
+
     async fn app_plugin_start_serving(&self, peer_id: &DirectPeerId, service_name: &String) {
         let mut state = self.state.write().await;
         // Replace any previous registration, of this name or by this peer, mercilessly:

@@ -22,13 +22,14 @@ use ng_repo::object::Object;
 use ng_repo::store::Store;
 use ng_repo::types::*;
 
+use ng_net::app_protocol::HydratedUserState;
 use ng_net::types::*;
 
 use ng_storage_rocksdb::block_storage::RocksDbBlockStorage;
 use ng_storage_rocksdb::kcv_storage::RocksDbKCVStorage;
 
 use crate::server_broker::*;
-use crate::server_storage::admin::{account::Account, invitation::Invitation, wallet::Wallet, service_plugin::ServicePlugin, service_plugin_users::HydratedUserState};
+use crate::server_storage::admin::{account::Account, invitation::Invitation, wallet::Wallet, service_plugin::ServicePlugin, service_plugin_users::UserStates};
 use crate::server_storage::core::*;
 
 pub(crate) struct RocksDbServerStorage {
@@ -850,7 +851,7 @@ impl RocksDbServerStorage {
         let mut user_states = vec![];
         for srv in self.service_plugin_list()? {
             if srv.status == PluginStatus::Enabled {
-                match HydratedUserState::find(&self.core_storage, &srv.service_name, user_id) {
+                match UserStates::find(&self.core_storage, &srv.service_name, user_id) {
                     Ok(user_state) =>
                         user_states.push((srv.service_name, Some(user_state))),
                     Err(StorageError::NotFound) =>
@@ -869,7 +870,7 @@ impl RocksDbServerStorage {
         service_name: &String,
         user_id: &UserId,
     ) -> Result<Option<HydratedUserState>, StorageError> {
-        match HydratedUserState::find(&self.core_storage, service_name, user_id) {
+        match UserStates::find(&self.core_storage, service_name, user_id) {
             Ok(user_state) => Ok(Some(user_state)),
             Err(StorageError::NotFound) => Ok(None),
             Err(e) => Err(e),
@@ -883,7 +884,7 @@ impl RocksDbServerStorage {
         settings_nuri: &String,
     ) -> Result<(), StorageError> {
         let _user_state =
-            HydratedUserState::create(&self.core_storage, service_name, user_id, settings_nuri)?;
+            UserStates::create(&self.core_storage, service_name, user_id, settings_nuri)?;
         Ok(())
     }
 
@@ -895,6 +896,6 @@ impl RocksDbServerStorage {
         user_id: &UserId,
         activated: bool,
     ) -> Result<HydratedUserState, StorageError> {
-        HydratedUserState::set_activated(&self.core_storage, service_name, user_id, activated)
+        UserStates::set_activated(&self.core_storage, service_name, user_id, activated)
     }
 }

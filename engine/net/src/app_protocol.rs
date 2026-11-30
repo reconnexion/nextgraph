@@ -1040,6 +1040,35 @@ pub enum AppPluginRegisterResp{
     },
 }
 
+/// What the broker stores for each user of a service:
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UserState {
+    // The nuri of the settings document for that service and user:
+    pub settings_nuri: String,
+    // Serialized however the plugin wants. Empty if unset:
+    pub plugin_state: Vec<u8>,
+}
+
+/// A UserState along with the flags stored in its key:
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HydratedUserState {
+    pub activated: bool,
+    pub dirty: bool,
+    pub content: UserState,
+}
+
+/// Sent by a plugin to get the state of one of its users:
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AppPluginUserState {
+    pub user_id: UserId,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum AppPluginUserStateResp {
+    /// None if that user never activated the service:
+    V0(Option<HydratedUserState>),
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum DocQuery {
     V0 {

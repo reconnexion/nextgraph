@@ -11,30 +11,18 @@
  * - the user_id.
  * The readiness flag makes it possible to quickly scoop up all dirty states for a given service
  * (comes handy during plugin startup). */
-use serde::{Deserialize, Serialize};
 use serde_bare::{from_slice, to_vec};
 use ng_repo::errors::StorageError;
 use ng_repo::kcv_storage::{KCVStorage, ReadTransaction, WriteTransaction};
 use ng_repo::log::*;
 use ng_repo::object::{USER_ID_SIZE, BLAKE3_HASH_SIZE};
 use ng_repo::types::UserId;
+use ng_net::app_protocol::{HydratedUserState, UserState};
 
-/// The content of the UserState key:
-#[derive(Debug, Serialize, Deserialize)]
-pub struct UserState {
-    // The nuri of the settings document for that service and user:
-    pub settings_nuri: String,
-    // Serialized however the plugin wants. Empty if unset:
-    pub plugin_state: Vec<u8>,
-}
+/// Storage of the user states:
+pub struct UserStates;
 
-pub struct HydratedUserState {
-    pub activated: bool,
-    pub dirty: bool,
-    pub content: UserState,
-}
-
-impl HydratedUserState {
+impl UserStates {
     const PREFIX: u8 = b'S';
     const KEY_LEN: usize = BLAKE3_HASH_SIZE + 1 + 1 + USER_ID_SIZE; // Plus the prefix
     const ACTIVATED: u8 = b'E';
@@ -60,7 +48,7 @@ impl HydratedUserState {
         v
     }
 
-    /// Retrieve the UserState for a given service_name and UserId.
+    /// Retrieve the HydratedUserState for a given service_name and UserId.
     /// Works on the storage itself as well as within a transaction.
     pub fn find<T: ReadTransaction + ?Sized>(
         tx: &T,
@@ -72,14 +60,14 @@ impl HydratedUserState {
                 let k = Self::key(service_name, user_id, activated, dirty);
                 match tx.get(Self::PREFIX, &k, None, &None) {
                     Ok(v) => {
-                        return Ok(Self { activated, dirty, content: from_slice(&v)? });
+                        return Ok(HydratedUserState { activated, dirty, content: from_slice(&v)? });
                     }
                     Err(StorageError::NotFound) => (),
                     Err(e) => return Err(e),
                 }
             }
         }
-        log_debug!("HydratedUserState.find: no key for service {}, user {}", service_name, user_id);
+        log_debug!("UserStates.find: no key for service {}, user {}", service_name, user_id);
         Err(StorageError::NotFound)
     }
 
@@ -130,7 +118,7 @@ impl HydratedUserState {
         service_name: &String,
         user_id: &UserId,
         settings_nuri: &String,
-    ) -> Result<Self, StorageError> {
+    ) -> Result<HydratedUserState, StorageError> {
         let user_state = UserState {
             settings_nuri: settings_nuri.clone(),
             plugin_state: Vec::<u8>::new(),
@@ -138,7 +126,7 @@ impl HydratedUserState {
         let v = to_vec(&user_state)?;
         storage.write_transaction(&mut |tx| {
             if Self::find(tx, service_name, user_id).is_ok() {
-                log_err!("HydratedUserState: create: user state already exist for service {service_name} and user {user_id}");
+                log_err!("UserStates: create: user state already exist for service {service_name} and user {user_id}");
                 return Err(StorageError::AlreadyExists);
             }
             let k = Self::key(service_name, user_id, true, true);

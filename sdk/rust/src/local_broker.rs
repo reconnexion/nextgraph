@@ -3044,6 +3044,17 @@ pub async fn plugin_register(
     Ok(status)
 }
 
+/// For a registered plugin: the state of one of its users, if they ever activated the service.
+pub async fn plugin_user_state(user_id: UserId) -> Result<Option<HydratedUserState>, NgError> {
+    let broker = get_broker()?.read().await;
+    let response = broker
+        .prepare_request_headless(AppPluginUserState { user_id })
+        .await?;
+    drop(broker); // Free the lock on LOCAL_BROKER
+    let AppPluginUserStateResp::V0(user_state) = response.await?;
+    Ok(user_state)
+}
+
 /// Sends `req` to the broker the session's verifier is connected to, and waits for a
 /// single response. LOCAL_BROKER is not kept locked while waiting.
 async fn session_client_request<

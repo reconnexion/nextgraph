@@ -2799,6 +2799,8 @@ pub enum AppMessageContentV0 {
     PluginReq(PluginReq),   // in both directions
     PluginResp(PluginResp),  // in both directions
     PluginNotify(PluginNotify),   // only from Broker to plugin
+    PluginUserState(AppPluginUserState),
+    PluginUserStateResp(AppPluginUserStateResp),
 }
 
 /// AppMessageV0
@@ -2840,9 +2842,11 @@ impl AppMessage {
                 AppMessageContentV0::Response(_)
                 | AppMessageContentV0::EmptyResponse
                 | AppMessageContentV0::PluginRegisterResp(_)
+                | AppMessageContentV0::PluginUserStateResp(_)
                 | AppMessageContentV0::PluginResp(_) =>
                     panic!("it is not a request"),
                 AppMessageContentV0::PluginRegister(req) => req.get_actor(*id),
+                AppMessageContentV0::PluginUserState(req) => req.get_actor(*id),
                 AppMessageContentV0::PluginReq(req) => req.get_actor(*id),
                 AppMessageContentV0::PluginNotify(req) => req.get_actor(*id),
             },

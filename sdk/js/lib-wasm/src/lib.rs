@@ -2355,6 +2355,20 @@ pub async fn plugin_register(
     Ok(serde_wasm_bindgen::to_value(&status).unwrap())
 }
 
+/// For a registered plugin: resolves to `{activated, dirty, content: {settings_nuri,
+/// plugin_state}}` for that user (as passed to session_headless_start), or `undefined` if they
+/// never activated the service.
+#[cfg(wasmpack_target = "nodejs")]
+#[wasm_bindgen]
+pub async fn plugin_user_state(user_id: String) -> Result<JsValue, String> {
+    let user_id = decode_key(&user_id)
+        .map_err(|_| "plugin_user_state: invalid user_id".to_string())?;
+    let user_state = nextgraph::local_broker::plugin_user_state(user_id)
+        .await
+        .map_err(|e: NgError| e.to_string())?;
+    Ok(serde_wasm_bindgen::to_value(&user_state).unwrap())
+}
+
 #[cfg(wasmpack_target = "nodejs")]
 fn call_notify_callback(callback: &js_sys::Function, notify: PluginNotify) {
     let PluginNotify { service_name, notification } = notify;

@@ -21,7 +21,8 @@ use ng_repo::errors::*;
 use ng_repo::types::*;
 
 use crate::app_protocol::{
-    AppPluginRegister, AppPluginRegisterResp, AppRequest, AppSessionStart, AppSessionStartResponse, AppSessionStop,
+    AppPluginRegister, AppPluginRegisterResp, AppPluginUserState, AppPluginUserStateResp, AppRequest,
+    AppSessionStart, AppSessionStartResponse, AppSessionStop,
 };
 use crate::broker::ClientPeerId;
 use crate::connection::NoiseFSM;
@@ -107,6 +108,13 @@ pub trait IServerBroker: Send + Sync {
         req: AppPluginRegister,
         remote_peer_id: DirectPeerId,
     ) -> Result<AppPluginRegisterResp, ServerError>;
+
+    /// The state of a user of the service served by the plugin connected as `remote_peer_id`.
+    async fn app_plugin_user_state(
+        &self,
+        req: AppPluginUserState,
+        remote_peer_id: &DirectPeerId,
+    ) -> Result<AppPluginUserStateResp, ServerError>;
 
     async fn app_plugin_start_serving(
         &self,
