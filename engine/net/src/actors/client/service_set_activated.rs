@@ -21,17 +21,17 @@ use crate::connection::NoiseFSM;
 use crate::types::*;
 use crate::{actor::*, types::ProtocolMessage};
 
-impl ServiceSetUserEnabledReq {
+impl ServiceSetActivatedReq {
     pub fn get_actor(&self, id: i64) -> Box<dyn EActor> {
-        Actor::<ServiceSetUserEnabledReq, ()>::new_responder(id)
+        Actor::<ServiceSetActivatedReq, ()>::new_responder(id)
     }
 }
 
-impl TryFrom<ProtocolMessage> for ServiceSetUserEnabledReq {
+impl TryFrom<ProtocolMessage> for ServiceSetActivatedReq {
     type Error = ProtocolError;
     fn try_from(msg: ProtocolMessage) -> Result<Self, Self::Error> {
         let req: ClientRequestContentV0 = msg.try_into()?;
-        if let ClientRequestContentV0::ServiceSetUserEnabledReq(a) = req {
+        if let ClientRequestContentV0::ServiceSetActivatedReq(a) = req {
             Ok(a)
         } else {
             log_debug!("INVALID {:?}", req);
@@ -40,34 +40,34 @@ impl TryFrom<ProtocolMessage> for ServiceSetUserEnabledReq {
     }
 }
 
-impl From<ServiceSetUserEnabledReq> for ProtocolMessage {
-    fn from(msg: ServiceSetUserEnabledReq) -> ProtocolMessage {
+impl From<ServiceSetActivatedReq> for ProtocolMessage {
+    fn from(msg: ServiceSetActivatedReq) -> ProtocolMessage {
         ProtocolMessage::from_client_request_v0(
-            ClientRequestContentV0::ServiceSetUserEnabledReq(msg),
+            ClientRequestContentV0::ServiceSetActivatedReq(msg),
             OverlayId::nil(),
         )
     }
 }
 
-impl Actor<'_, ServiceSetUserEnabledReq, ()> {}
+impl Actor<'_, ServiceSetActivatedReq, ()> {}
 
 #[async_trait::async_trait]
-impl EActor for Actor<'_, ServiceSetUserEnabledReq, ()> {
+impl EActor for Actor<'_, ServiceSetActivatedReq, ()> {
     async fn respond(
         &mut self,
         msg: ProtocolMessage,
         fsm: Arc<Mutex<NoiseFSM>>,
     ) -> Result<(), ProtocolError> {
-        let req = ServiceSetUserEnabledReq::try_from(msg)?;
+        let req = ServiceSetActivatedReq::try_from(msg)?;
         let user_id = fsm.lock().await.user_id()?;
         let sb = { BROKER.read().await.get_server_broker()? };
         let res =
             match req.creds {
                 Some(creds) =>
-                    sb.read().await.service_plugin_enable_for_user(
+                    sb.read().await.service_plugin_activate_for_user(
                         &req.service_name, &user_id, &creds.into()).await,
                 None =>
-                    sb.read().await.service_plugin_disable_for_user(
+                    sb.read().await.service_plugin_deactivate_for_user(
                         &req.service_name, &user_id).await
             };
         fsm.lock().await.send_in_reply_to(res.into(), self.id()).await?;

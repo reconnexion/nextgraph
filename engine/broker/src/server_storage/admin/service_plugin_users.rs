@@ -6,7 +6,7 @@
  * The key for that user-state value is composed of:
  * - 'S' (uppercase, distinct from the lowercase 's' used for the service plugin themselves);
  * - blake3 of the service name;
- * - user-enabled flag 'E' (enabled) or 'D' (disabled);
+ * - activation flag 'E' (activated) or 'D' (deactivated);
  * - user-state readiness flag 'F' (functional) or 'D' (dirty);
  * - the user_id.
  * The readiness flag makes it possible to quickly scoop up all dirty states for a given service
@@ -29,7 +29,7 @@ pub struct UserState {
 }
 
 pub struct HydratedUserState {
-    pub user_enabled: bool,
+    pub activated: bool,
     pub dirty: bool,
     pub content: UserState,
 }
@@ -37,13 +37,13 @@ pub struct HydratedUserState {
 impl HydratedUserState {
     const PREFIX: u8 = b'S';
     const KEY_LEN: usize = BLAKE3_HASH_SIZE + 1 + 1 + USER_ID_SIZE; // Plus the prefix
-    const ENABLED: u8 = b'E';
-    const DISABLED: u8 = b'D';
+    const ACTIVATED: u8 = b'E';
+    const DEACTIVATED: u8 = b'D';
     const FUNCTIONAL: u8 = b'F';
     const DIRTY: u8 = b'D';
 
-    fn user_enabled_to_byte(user_enabled: bool) -> u8 {
-        if user_enabled { Self::ENABLED } else { Self::DISABLED }
+    fn activated_to_byte(activated: bool) -> u8 {
+        if activated { Self::ACTIVATED } else { Self::DEACTIVATED }
     }
 
     fn dirty_to_byte(dirty: bool) -> u8 {
@@ -51,10 +51,10 @@ impl HydratedUserState {
     }
 
     // Returns the key without the PREFIX
-    fn key(service_name: &String, user_id: &UserId, user_enabled: bool, dirty: bool) -> Vec<u8> {
+    fn key(service_name: &String, user_id: &UserId, activated: bool, dirty: bool) -> Vec<u8> {
         let mut v = Vec::with_capacity(Self::KEY_LEN);
         v.extend_from_slice(blake3::hash(service_name.as_bytes()).as_bytes());
-        v.push(Self::user_enabled_to_byte(user_enabled));
+        v.push(Self::activated_to_byte(activated));
         v.push(Self::dirty_to_byte(dirty));
         v.extend_from_slice(&to_vec(user_id).unwrap());
         v
@@ -67,12 +67,12 @@ impl HydratedUserState {
         service_name: &String,
         user_id: &UserId,
     ) -> Result<HydratedUserState, StorageError> {
-        for user_enabled in [false, true] {
+        for activated in [false, true] {
             for dirty in [false, true] {
-                let k = Self::key(service_name, user_id, user_enabled, dirty);
+                let k = Self::key(service_name, user_id, activated, dirty);
                 match tx.get(Self::PREFIX, &k, None, &None) {
                     Ok(v) => {
-                        return Ok(Self { user_enabled, dirty, content: from_slice(&v)? });
+                        return Ok(Self { activated, dirty, content: from_slice(&v)? });
                     }
                     Err(StorageError::NotFound) => (),
                     Err(e) => return Err(e),
@@ -94,26 +94,26 @@ impl HydratedUserState {
         tx.del(Self::PREFIX, old_key, None, &None)
     }
 
-    /** Set the user_enabled bit, returning the previous user state.
+    /** Set the activated bit, returning the previous user state.
      * Err out if the key does not exist. */
-    pub fn set_user_enabled(
+    pub fn set_activated(
         storage: &dyn KCVStorage,
         service_name: &String,
         user_id: &UserId,
-        user_enabled: bool,
+        activated: bool,
     ) -> Result<HydratedUserState, StorageError> {
         let mut previous = None;
         storage.write_transaction(&mut |tx| {
             let user_state = Self::find(tx, service_name, user_id)?;
-            if user_state.user_enabled == user_enabled {
-                log_warn!("service_plugin_users: set_user_enabled: \
+            if user_state.activated == activated {
+                log_warn!("service_plugin_users: set_activated: \
                     user-state for service {}, user {}, is already {}",
                     service_name, user_id,
-                    if user_enabled { "enabled" } else { "disabled" });
+                    if activated { "activated" } else { "deactivated" });
             } else {
                 let old_key =
-                    Self::key(service_name, user_id, user_state.user_enabled, user_state.dirty);
-                let new_key = Self::key(service_name, user_id, user_enabled, true);
+                    Self::key(service_name, user_id, user_state.activated, user_state.dirty);
+                let new_key = Self::key(service_name, user_id, activated, true);
                 Self::change_key(tx, &old_key, &new_key)?;
             }
             previous = Some(user_state);
@@ -122,9 +122,9 @@ impl HydratedUserState {
         previous.ok_or(StorageError::NotFound)
     }
 
-    /** Create a new user state (user-enabled, dirty).
+    /** Create a new user state (activated, dirty).
      * Fails if there is already one, which should not happen unless the same
-     * user enable the same service very quickly. */
+     * user activates the same service very quickly. */
     pub fn create(
         storage: &dyn KCVStorage,
         service_name: &String,
@@ -145,7 +145,7 @@ impl HydratedUserState {
             tx.put(Self::PREFIX, &k, None, &v, &None)
         })?;
         Ok(HydratedUserState {
-            user_enabled: true,
+            activated: true,
             dirty: true,
             content: user_state,
         })

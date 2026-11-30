@@ -141,7 +141,7 @@ struct DetachableVerifier {
 }
 
 /// A plugin served by a connected (headless) app.
-pub struct ActivePlugin {
+pub struct ServingPlugin {
     peer: DirectPeerId, // peer-id of the app serving this plugin
 }
 
@@ -164,16 +164,16 @@ pub struct ServerBrokerState {
     #[cfg(feature = "usage-stats")]
     usage_stats_storage_bytes: HashMap<UserId, u64>,
 
-    /// Plugins that are connected and enabled, by plugin name.
+    /// Serving plugins (enabled and connected), by service name.
     /// Plugins are added when they register while enabled, or when the admin
-    /// enables them while connected (see app_plugin_activate). They are removed
-    /// when the admin moves them away from Enabled (see app_plugin_deactivate),
+    /// enables them while connected (see app_plugin_start_serving). They are removed
+    /// when the admin moves them away from Enabled (see app_plugin_stop_serving),
     /// and lazily when ngd fails to forward them a message because they are no
     /// longer connected.
     /// There is at most one plugin in charge of any given service.
-    active_plugins: HashMap<String, ActivePlugin>,
+    serving_plugins: HashMap<String, ServingPlugin>,
     /// Index of plugin names by peer. Updated in the same circumstances as the
-    /// above active_plugins.
+    /// above serving_plugins.
     /// In theory, a single plugin (peer-id) can be in charge of several services
     /// (identified by name). This is not supported by this simple HashMap (TODO).
     service_names: HashMap<DirectPeerId, String>,
@@ -208,7 +208,7 @@ impl ServerBroker {
                 wallet_exports_timestamp: BTreeMap::new(),
                 #[cfg(feature = "usage-stats")]
                 usage_stats_storage_bytes: HashMap::new(),
-                active_plugins: HashMap::new(),
+                serving_plugins: HashMap::new(),
                 service_names: HashMap::new(),
             }),
             master_key,
@@ -440,7 +440,7 @@ impl ServerBroker {
             .state
             .read()
             .await
-            .active_plugins
+            .serving_plugins
             .get(service_name)
             .ok_or(ServerError::PluginNotFound)?
             .peer;
@@ -770,7 +770,7 @@ impl IServerBroker for ServerBroker {
         // all, and a new one falls back to the credentials stored in ngd (which
         // includes real users' credentials stored for service plugins).
         // Check here, before either branch, that `remote` provided matching
-        // credentials, or is the plugin peer (active_plugins) of a service that
+        // credentials, or is the plugin peer (serving_plugins) of a service that
         // `user_id` enabled. See also the AppSessionStart actor.
         let verifier_lock_res = {
             let lock = self.state.read().await;
@@ -894,37 +894,37 @@ impl IServerBroker for ServerBroker {
             };
         log_debug!("Service {} (peer {:?}) is {:?}", req.service_name, peer_id, serv.status);
         if serv.status == PluginStatus::Enabled {
-            self.app_plugin_activate(&peer_id, &serv.service_name).await;
+            self.app_plugin_start_serving(&peer_id, &serv.service_name).await;
         }
         Ok(AppPluginRegisterResp::V0 { status: serv.status })
     }
 
-    async fn app_plugin_activate(&self, peer_id: &DirectPeerId, service_name: &String) {
+    async fn app_plugin_start_serving(&self, peer_id: &DirectPeerId, service_name: &String) {
         let mut state = self.state.write().await;
         // Replace any previous registration, of this name or by this peer, mercilessly:
         if let Some(old_name) = state.service_names.remove(peer_id) {
-            state.active_plugins.remove(&old_name);
+            state.serving_plugins.remove(&old_name);
         }
-        if let Some(old_plugin) = state.active_plugins.remove(service_name) {
+        if let Some(old_plugin) = state.serving_plugins.remove(service_name) {
             state.service_names.remove(&old_plugin.peer);
         }
-        log_info!("Activating plugin {:?} for service {}", peer_id, service_name);
+        log_info!("Plugin {:?} starts serving {}", peer_id, service_name);
         state.service_names.insert(*peer_id, service_name.clone());
         state
-            .active_plugins
-            .insert(service_name.clone(), ActivePlugin { peer: *peer_id });
+            .serving_plugins
+            .insert(service_name.clone(), ServingPlugin { peer: *peer_id });
     }
 
-    async fn app_plugin_deactivate(&self, peer_id: &DirectPeerId, service_name: &String) {
+    async fn app_plugin_stop_serving(&self, peer_id: &DirectPeerId, service_name: &String) {
         // Note: RwLock can't upgrade from read to write to take the write
         // upfront, although it's rarely needed:
         let mut state = self.state.write().await;
         if let Some(name) = state.service_names.get(peer_id) {
             // Waiting for 2024 edition for let-chaining:
             if name == service_name {
-                log_info!("Deactivating plugin {:?} for service {}", peer_id, service_name);
+                log_info!("Plugin {:?} stops serving {}", peer_id, service_name);
                 state.service_names.remove(peer_id);
-                state.active_plugins.remove(service_name);
+                state.serving_plugins.remove(service_name);
             }
         }
     }
@@ -982,7 +982,7 @@ impl IServerBroker for ServerBroker {
             .state
             .read()
             .await
-            .active_plugins
+            .serving_plugins
             .get(&req.service_name)
             .ok_or(ServerError::PluginNotFound)?
             .peer;
@@ -1008,7 +1008,7 @@ impl IServerBroker for ServerBroker {
                     let mut state = self.state.write().await;
                     if state.service_names.get(&peer) == Some(&service_name) {
                         state.service_names.remove(&peer);
-                        state.active_plugins.remove(&service_name);
+                        state.serving_plugins.remove(&service_name);
                     }
                 }
                 Err(e.into())
@@ -1238,35 +1238,35 @@ impl IServerBroker for ServerBroker {
         let user_states = self.storage.service_plugin_list_user_states(user_id)?;
         let state = self.state.read().await;
         Ok(user_states.into_iter().map(|(service_name, u)| {
-            let online = state.active_plugins.contains_key(&service_name);
+            let serving = state.serving_plugins.contains_key(&service_name);
             match u {
                 Some(user_state) => AvailableService {
-                    service_name, online,
-                    user_enabled: user_state.user_enabled,
+                    service_name, serving,
+                    activated: user_state.activated,
                     settings_nuri: Some(user_state.content.settings_nuri),
                 },
                 None => AvailableService {
-                    service_name, online,
-                    user_enabled: false,
+                    service_name, serving,
+                    activated: false,
                     settings_nuri: None,
                 },
             }
         }).collect())
     }
 
-    /** Enable a service for that user, including create the settings document
+    /** Activate a service for that user, including create the settings document
      * and notifying the plugin.
-     * TODO: Check that this service is admin-enabled */
-    async fn service_plugin_enable_for_user(
+     * TODO: Check that this service is enabled */
+    async fn service_plugin_activate_for_user(
         &self,
         service_name: &String,
         user_id: &UserId,
         credentials: &Credentials,
     ) -> Result<(), ServerError> {
         let settings_nuri =
-            match self.storage.service_plugin_set_enabled_for_user(service_name, user_id, true) {
+            match self.storage.service_plugin_set_activated_for_user(service_name, user_id, true) {
                 Ok(prev) => {
-                    if prev.user_enabled {
+                    if prev.activated {
                         return Ok(()); // Nothing to do
                     }
                     Some(prev.content.settings_nuri)
@@ -1289,7 +1289,7 @@ impl IServerBroker for ServerBroker {
                     || stored.protected_store != credentials.protected_store
                     || stored.public_store != credentials.public_store
                 {
-                    log_err!("service_plugin_enable_for_user: received credentials for {user_id} \
+                    log_err!("service_plugin_activate_for_user: received credentials for {user_id} \
                               differ from previously stored ones");
                     return Err(ServerError::CredentialsMismatch);
                 }
@@ -1305,7 +1305,7 @@ impl IServerBroker for ServerBroker {
         let settings_nuri = match settings_nuri {
             // Reuse the former settings
             Some(nuri) => {
-                log_debug!("service_plugin_enable_for_user: reusing former settings ({nuri})");
+                log_debug!("service_plugin_activate_for_user: reusing former settings ({nuri})");
                 nuri
             },
             None => {
@@ -1319,7 +1319,7 @@ impl IServerBroker for ServerBroker {
             }
         };
         // 3. Notify the plugin. If it is offline, it will catch up when reconnecting
-        let notification = PluginNotification::EnabledForUser(PluginUser {
+        let notification = PluginNotification::ActivatedForUser(PluginUser {
             user_id: *user_id,
             settings_nuri,
         });
@@ -1329,18 +1329,18 @@ impl IServerBroker for ServerBroker {
         }
     }
 
-    /** Disable that service for that user.
-     * Ie. mark it disabled, delete the verifier, the credentials, and everything
+    /** Deactivate that service for that user.
+     * Ie. mark it deactivated, delete the verifier, the credentials, and everything
      * that's stored, and finally notify the plugin. */
-    async fn service_plugin_disable_for_user(
+    async fn service_plugin_deactivate_for_user(
         &self,
         service_name: &String,
         user_id: &UserId,
     ) -> Result<(), ServerError> {
-        // 1. Set the user-state as user-disabled
+        // 1. Set the user-state as deactivated
         let prev =
-            self.storage.service_plugin_set_enabled_for_user(service_name, user_id, false)?;
-        if !prev.user_enabled {
+            self.storage.service_plugin_set_activated_for_user(service_name, user_id, false)?;
+        if !prev.activated {
             return Ok(()); // Nothing to do
         }
         // 2. Delete the verifier, if running. The state lock must be released before notifying.
@@ -1361,7 +1361,7 @@ impl IServerBroker for ServerBroker {
             }
         }
         // 5. Notify the plugin
-        let notification = PluginNotification::DisabledForUser(PluginUser {
+        let notification = PluginNotification::DeactivatedForUser(PluginUser {
             user_id: *user_id,
             settings_nuri: prev.content.settings_nuri,
         });

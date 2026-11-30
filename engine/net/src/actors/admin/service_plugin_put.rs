@@ -93,9 +93,9 @@ impl EActor for Actor<'_, RequestServicePluginSetStatus, AdminResponse> {
                  * is_connected check registers with the new status. */
                 if res.is_ok() {
                     if serv.status != PluginStatus::Enabled {
-                        sb.app_plugin_deactivate(&serv.peer_id, &serv.service_name).await;
+                        sb.app_plugin_stop_serving(&serv.peer_id, &serv.service_name).await;
                     } else if broker.is_connected(serv.peer_id.slice()) {
-                        sb.app_plugin_activate(&serv.peer_id, &serv.service_name).await;
+                        sb.app_plugin_start_serving(&serv.peer_id, &serv.service_name).await;
                     }
                 }
                 res

@@ -26,4 +26,4 @@ pub mod client_event;
 
 pub mod service_list;
 
-pub mod service_set_user_enabled;
+pub mod service_set_activated;

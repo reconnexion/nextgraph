@@ -2438,16 +2438,16 @@ pub async fn service_plugin_list(session_id: JsValue) -> Result<JsValue, String>
     Ok(serde_wasm_bindgen::to_value(&servs).unwrap())
 }
 
-/// Enable or disable a service for the calling user
+/// Activate or deactivate a service for the calling user
 #[wasm_bindgen]
-pub async fn service_plugin_set_user_enabled(
+pub async fn service_plugin_set_activated(
     session_id: JsValue,
     service_name: String,
-    user_enabled: bool,
+    activated: bool,
 ) -> Result<(), String> {
     let session_id: u64 = serde_wasm_bindgen::from_value::<u64>(session_id)
-        .map_err(|_| "service_plugin_set_user_enabled: Deserialization error of session_id".to_string())?;
-    nextgraph::local_broker::service_plugin_set_user_enabled(session_id, service_name, user_enabled)
+        .map_err(|_| "service_plugin_set_activated: Deserialization error of session_id".to_string())?;
+    nextgraph::local_broker::service_plugin_set_activated(session_id, service_name, activated)
         .await
         .map_err(|e: NgError| e.to_string())
 }

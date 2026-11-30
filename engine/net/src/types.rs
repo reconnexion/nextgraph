@@ -110,7 +110,7 @@ impl Credentials {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /** Smaller version of the above, travelling from local broker to ngd the be stored
- * there when enabling a service. */
+ * there when activating a service. */
 pub struct Creds {
     pub user_key: PrivKey,
     pub read_cap: ReadCap,
@@ -2901,10 +2901,10 @@ pub struct PluginUser {
 pub enum PluginNotification {
     /// The admin changed the status of this plugin:
     StatusChange(PluginStatus),
-    /// A user (re-)enabled the service:
-    EnabledForUser(PluginUser),
-    /// A user disabled the service:
-    DisabledForUser(PluginUser),
+    /// A user (re-)activated the service:
+    ActivatedForUser(PluginUser),
+    /// A user deactivated the service:
+    DeactivatedForUser(PluginUser),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2918,9 +2918,9 @@ pub struct PluginResp {
 pub struct ServiceListReq {}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ServiceSetUserEnabledReq {
+pub struct ServiceSetActivatedReq {
     pub service_name: String,
-    pub creds: Option<Creds>, // Some for enabling, None for disabling
+    pub creds: Option<Creds>, // Some for activating, None for deactivating
 }
 
 //
@@ -3406,13 +3406,13 @@ pub enum PluginStatus {
     Denied,   // this decision is final for the plugin (can be reverted though)
 }
 
-/** Service from a user point of view: only visible if admin-enabled, with the
- * service name, is it user-enabled and what's the settings file if any. */
+/** Service from a user point of view: only visible if enabled, with the
+ * service name, is it activated and what's the settings file if any. */
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AvailableService {
     pub service_name: String,
-    pub online: bool,   // If the plugin is currently connected
-    pub user_enabled: bool,
+    pub serving: bool,  // If the plugin is enabled and connected
+    pub activated: bool,
     pub settings_nuri: Option<String>,
 }
 
@@ -4206,7 +4206,7 @@ pub enum ClientRequestContentV0 {
 
     PluginReq(PluginReq),
     ServiceListReq(ServiceListReq),
-    ServiceSetUserEnabledReq(ServiceSetUserEnabledReq),
+    ServiceSetActivatedReq(ServiceSetActivatedReq),
 }
 
 impl ClientRequestContentV0 {
@@ -4226,7 +4226,7 @@ impl ClientRequestContentV0 {
             ClientRequestContentV0::WalletPutExport(_a) => {}
             ClientRequestContentV0::PluginReq(_a) => {}
             ClientRequestContentV0::ServiceListReq(_a) => {}
-            ClientRequestContentV0::ServiceSetUserEnabledReq(_a) => {}
+            ClientRequestContentV0::ServiceSetActivatedReq(_a) => {}
             _ => unimplemented!(),
         }
     }
@@ -4283,7 +4283,7 @@ impl ClientRequest {
                 ClientRequestContentV0::InboxPost(r) => r.get_actor(self.id()),
                 ClientRequestContentV0::PluginReq(r) => r.get_actor(self.id()),
                 ClientRequestContentV0::ServiceListReq(r) => r.get_actor(self.id()),
-                ClientRequestContentV0::ServiceSetUserEnabledReq(r) => r.get_actor(self.id()),
+                ClientRequestContentV0::ServiceSetActivatedReq(r) => r.get_actor(self.id()),
                 _ => unimplemented!(),
             },
         }

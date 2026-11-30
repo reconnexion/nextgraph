@@ -844,7 +844,7 @@ impl RocksDbServerStorage {
     pub(crate) fn service_plugin_get(&self, name: &String, peer_id: &DirectPeerId) -> Result<ng_net::types::ServicePlugin, StorageError> {
         ServicePlugin::get(&self.core_storage, name, peer_id)
     }
-    /* Returns the list of service-name × user_state of all admin-enabled services
+    /* Returns the list of service-name × user_state of all enabled services
      * available for a given user. */
     pub(crate) fn service_plugin_list_user_states(&self, user_id: &UserId) -> Result<Vec<(String, Option<HydratedUserState>)>, StorageError> {
         let mut user_states = vec![];
@@ -887,14 +887,14 @@ impl RocksDbServerStorage {
         Ok(())
     }
 
-    /** Set the user-enabled flag, as long as the user-state already exists.
+    /** Set the activation flag, as long as the user-state already exists.
      * Returns the previous user state. */
-    pub(crate) fn service_plugin_set_enabled_for_user(
+    pub(crate) fn service_plugin_set_activated_for_user(
         &self,
         service_name: &String,
         user_id: &UserId,
-        user_enabled: bool,
+        activated: bool,
     ) -> Result<HydratedUserState, StorageError> {
-        HydratedUserState::set_user_enabled(&self.core_storage, service_name, user_id, user_enabled)
+        HydratedUserState::set_activated(&self.core_storage, service_name, user_id, activated)
     }
 }

@@ -108,12 +108,12 @@ pub trait IServerBroker: Send + Sync {
         remote_peer_id: DirectPeerId,
     ) -> Result<AppPluginRegisterResp, ServerError>;
 
-    async fn app_plugin_activate(
+    async fn app_plugin_start_serving(
         &self,
         peer_id: &DirectPeerId,
         service_name: &String,
     );
-    async fn app_plugin_deactivate(
+    async fn app_plugin_stop_serving(
         &self,
         peer_id: &DirectPeerId,
         service_name: &String,
@@ -215,13 +215,13 @@ pub trait IServerBroker: Send + Sync {
     fn service_plugin_put(&self, serv: &ServicePlugin, for_create: bool) -> Result<(), ProtocolError>;
     fn service_plugin_get(&self, name: &String, peer_id: &DirectPeerId) -> Result<ServicePlugin, ProtocolError>;
     async fn service_plugin_list_for_user(&self, user_id: &UserId) -> Result<Vec<AvailableService>, ServerError>;
-    async fn service_plugin_enable_for_user(
+    async fn service_plugin_activate_for_user(
         &self,
         service_name: &String,
         user_id: &UserId,
         credentials: &Credentials,
     ) -> Result<(), ServerError>;
-    async fn service_plugin_disable_for_user(
+    async fn service_plugin_deactivate_for_user(
         &self,
         service_name: &String,
         user_id: &UserId,

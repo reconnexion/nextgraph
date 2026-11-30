@@ -3103,13 +3103,13 @@ pub async fn service_plugin_list(session_id: u64) -> Result<Vec<AvailableService
     session_client_request(session_id, ServiceListReq {}).await
 }
 
-pub async fn service_plugin_set_user_enabled(
+pub async fn service_plugin_set_activated(
     session_id: u64,
     service_name: String,
-    user_enabled: bool,
+    activated: bool,
 ) -> Result<(), NgError> {
     let creds =
-        if user_enabled {
+        if activated {
             let broker = get_broker()?.read().await;
             let session = broker.get_session(session_id)?;
             let opened_wallet = broker
@@ -3127,7 +3127,7 @@ pub async fn service_plugin_set_user_enabled(
                 public_store: public_store.ok_or(NgError::SiteNotFoundOnBroker)?,
             })
         } else { None };
-    let req = ServiceSetUserEnabledReq { service_name, creds };
+    let req = ServiceSetActivatedReq { service_name, creds };
     session_client_request(session_id, req).await
 }
 
