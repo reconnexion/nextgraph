@@ -19,6 +19,7 @@ use ng_repo::log::*;
 use crate::broker::BROKER;
 use crate::connection::NoiseFSM;
 use crate::types::*;
+use crate::utils::spawn_and_log_error;
 use crate::{actor::*, types::ProtocolMessage};
 
 impl ServiceSetActivatedReq {
@@ -61,7 +62,9 @@ impl EActor for Actor<'_, ServiceSetActivatedReq, ()> {
         let req = ServiceSetActivatedReq::try_from(msg)?;
         let user_id = fsm.lock().await.user_id()?;
         let sb = { BROKER.read().await.get_server_broker()? };
+        // Done within the read loop (preserve messages ordering)
         let res =
+            // With creds, that's an activation; Without, a deactivation:
             match req.creds {
                 Some(creds) =>
                     sb.read().await.service_plugin_activate_for_user(
@@ -70,7 +73,26 @@ impl EActor for Actor<'_, ServiceSetActivatedReq, ()> {
                     sb.read().await.service_plugin_deactivate_for_user(
                         &req.service_name, &user_id).await
             };
-        fsm.lock().await.send_in_reply_to(res.into(), self.id()).await?;
+        // Out of the read loop because the plugin can take a while to answer:
+        let id = self.id();
+        let service_name = req.service_name;
+        spawn_and_log_error(async move {
+            // If that actually changed the status, notify the plugin:
+            if let Ok(true) = res {
+                if let Err(e) = sb
+                    .read()
+                    .await
+                    .service_plugin_user_state_changed(&service_name, &user_id)
+                    .await
+                {
+                    // The change is stored anyway, so just log, wtv.
+                    log_err!("Plugin of {service_name} failed for user {user_id}: {e:?}");
+                }
+            }
+            let reply: Result<(), ServerError> = res.map(|_| ());
+            fsm.lock().await.send_in_reply_to(reply.into(), id).await?;
+            Ok(())
+        });
         Ok(())
     }
 }

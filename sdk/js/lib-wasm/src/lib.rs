@@ -51,7 +51,7 @@ use ng_net::app_protocol::*;
 use ng_net::broker::*;
 use ng_net::types::{
     BindAddress, BootstrapContentV0, ClientInfo, ClientInfoV0, ClientType, CreateAccountBSP,
-    InboxPost, PluginReq, PluginResp, PluginNotify, PluginNotification, IP, ServicePlugin, PluginStatus,
+    InboxPost, PluginReq, PluginResp, IP, ServicePlugin, PluginStatus,
 };
 use ng_net::utils::{
     decode_invitation_string, parse_ip_and_port_for, retrieve_local_bootstrap, retrieve_local_url,
@@ -2309,10 +2309,10 @@ pub async fn probe() {
 /// Pass a callback function to handle all requests. It's going to be called as
 /// `callback(caller, service_name, request)`, where `caller` is either:
 /// - `{User: user_id}` with the usual JS form of a user id: `{Ed25519PubKey: [...]}`
-/// - or `{Plugin: "service_name"}` when the request is coming from another plugin.
+/// - or `{Plugin: "service_name"}` when the request is coming from another plugin,
+/// - or `"Broker"` when ngd itself is calling, with `request` being either
+///   `{method: "statusChange", status}` or `{method: "userStateChanged", user_id}`.
 /// `callback` must returns a (promise of) a value that's going to be JSONified.
-/// `notify_callback(service_name, notification)` is called for each notification from
-/// the broker, such as `{StatusChange: "Enabled"}`; its return value is ignored.
 /// Resolves to the plugin status ("Waiting", "Enabled" or "Denied"): requests are
 /// only forwarded if it is "Enabled".
 #[cfg(wasmpack_target = "nodejs")]
@@ -2320,7 +2320,6 @@ pub async fn probe() {
 pub async fn plugin_register(
     service_name: String,
     callback: &js_sys::Function,
-    notify_callback: &js_sys::Function,
 ) -> Result<JsValue, String> {
     let (handler, incomings) = mpsc::unbounded();
     let status = nextgraph::local_broker::plugin_register(service_name, handler)
@@ -2330,28 +2329,20 @@ pub async fn plugin_register(
     async fn dispatch_loop(
         mut incomings: Receiver<PluginIncoming>,
         callback: js_sys::Function,
-        notify_callback: js_sys::Function,
     ) -> ResultSend<()> {
-        while let Some(incoming) = incomings.next().await {
-            match incoming {
-                PluginIncoming::Request(request, reply) => {
-                    // Don't block other requests:
-                    let callback = callback.clone();
-                    spawn_and_log_error(async move {
-                        let _ = reply.send(plugin_call_back(&callback, request).await);
-                        Ok(())
-                    });
-                }
-                PluginIncoming::Notify(notification) => {
-                    call_notify_callback(&notify_callback, notification)
-                }
-            }
+        while let Some((request, reply)) = incomings.next().await {
+            // Don't block other requests:
+            let callback = callback.clone();
+            spawn_and_log_error(async move {
+                let _ = reply.send(plugin_call_back(&callback, request).await);
+                Ok(())
+            });
         }
         log_debug!("dispatch_loop: End of plugin requests");
         Ok(())
     }
 
-    spawn_and_log_error(dispatch_loop(incomings, callback.clone(), notify_callback.clone()));
+    spawn_and_log_error(dispatch_loop(incomings, callback.clone()));
     Ok(serde_wasm_bindgen::to_value(&status).unwrap())
 }
 
@@ -2386,19 +2377,6 @@ pub async fn plugin_user_state(user_id: String) -> Result<JsValue, String> {
         .await
         .map_err(|e: NgError| e.to_string())?;
     Ok(serde_wasm_bindgen::to_value(&user_state).unwrap())
-}
-
-#[cfg(wasmpack_target = "nodejs")]
-fn call_notify_callback(callback: &js_sys::Function, notify: PluginNotify) {
-    let PluginNotify { service_name, notification } = notify;
-    match serde_wasm_bindgen::to_value(&notification) {
-        Ok(value) => {
-            if let Err(e) = callback.call2(&JsValue::null(), &service_name.into(), &value) {
-                log_err!("call_notify_callback: Callback failed with {:?}", e);
-            }
-        }
-        Err(e) => log_err!("call_notify_callback: Cannot convert {:?}: {:?}", notification, e),
-    }
 }
 
 #[cfg(wasmpack_target = "nodejs")]

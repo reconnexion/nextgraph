@@ -20,6 +20,7 @@ use super::super::StartProtocol;
 use crate::broker::BROKER;
 use crate::connection::NoiseFSM;
 use crate::types::*;
+use crate::utils::spawn_and_log_error;
 use crate::{actor::*, types::ProtocolMessage};
 
 /// Request update (of the status only) of an existing ServicePlugin
@@ -105,21 +106,25 @@ impl EActor for Actor<'_, RequestServicePluginSetStatus, AdminResponse> {
             (response, updated, sb)
         };
         fsm.lock().await.send(response.into()).await?;
-        // BROKER must not be locked anymore, as plugin_notify locks it:
+        // Tell the plugin, without waiting for it:
         if updated {
-            let notification = PluginNotification::StatusChange(serv.status.clone());
-            match sb
-                .read()
-                .await
-                .plugin_notify(&serv.peer_id, &serv.service_name, notification)
-                .await
-            {
-                Ok(()) | Err(ServerError::PluginNotFound) => (),
-                Err(e) => log_err!(
-                    "Cannot notify plugin {:?} for service {}: {:?}",
-                    serv.peer_id, serv.service_name, e
-                ),
-            }
+            let peer = serv.peer_id;
+            let request = PluginReq {
+                service_name: serv.service_name.clone(),
+                request_payload: serde_json::json!({
+                    "method": "statusChange",
+                    "status": &serv.status,
+                })
+                .to_string(),
+                caller: Some(PluginCaller::Broker),
+            };
+            spawn_and_log_error(async move {
+                match sb.read().await.plugin_call_peer(&peer, request).await {
+                    Ok(_) | Err(ServerError::PluginNotFound) => (),
+                    Err(e) => log_err!("Cannot tell plugin {:?} its new status: {:?}", peer, e),
+                }
+                Ok(())
+            });
         }
         Ok(())
     }

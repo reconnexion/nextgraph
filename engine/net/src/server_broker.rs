@@ -138,14 +138,13 @@ pub trait IServerBroker: Send + Sync {
     /// The name of the plugin registered by the app connected as `peer`, if any.
     async fn service_name_of_peer(&self, peer: &DirectPeerId) -> Option<String>;
 
-    /// Sends `notification` to the plugin connected as `peer`, without waiting for its answer.
-    /// Fails with PluginNotFound if that peer is not connected.
-    async fn plugin_notify(
+    /** Sends `req` to the plugin connected as `peer`, and returns its response.
+     * Fails with PluginNotFound if that peer is not connected. */
+    async fn plugin_call_peer(
         &self,
         peer: &DirectPeerId,
-        service_name: &String,
-        notification: PluginNotification,
-    ) -> Result<(), ServerError>;
+        req: PluginReq,
+    ) -> Result<PluginResp, ServerError>;
 
     /// Forwards `req` to the named plugin, on behalf of `caller`, and returns its response.
     async fn plugin_request_forward(
@@ -236,8 +235,14 @@ pub trait IServerBroker: Send + Sync {
         service_name: &String,
         user_id: &UserId,
         credentials: &Credentials,
-    ) -> Result<(), ServerError>;
+    ) -> Result<bool, ServerError>; // false if there was nothing to do
     async fn service_plugin_deactivate_for_user(
+        &self,
+        service_name: &String,
+        user_id: &UserId,
+    ) -> Result<bool, ServerError>; // false if there was nothing to do
+    /// Tells the plugin, if connected, that the state of that user changed.
+    async fn service_plugin_user_state_changed(
         &self,
         service_name: &String,
         user_id: &UserId,

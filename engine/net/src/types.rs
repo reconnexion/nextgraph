@@ -2798,7 +2798,6 @@ pub enum AppMessageContentV0 {
     PluginRegisterResp(AppPluginRegisterResp),
     PluginReq(PluginReq),   // in both directions
     PluginResp(PluginResp),  // in both directions
-    PluginNotify(PluginNotify),   // only from Broker to plugin
     PluginUserState(AppPluginUserState),
     PluginUserStateResp(AppPluginUserStateResp),
     PluginSetUserState(AppPluginSetUserState),
@@ -2852,7 +2851,6 @@ impl AppMessage {
                 AppMessageContentV0::PluginUserState(req) => req.get_actor(*id),
                 AppMessageContentV0::PluginSetUserState(req) => req.get_actor(*id),
                 AppMessageContentV0::PluginReq(req) => req.get_actor(*id),
-                AppMessageContentV0::PluginNotify(req) => req.get_actor(*id),
             },
         }
     }
@@ -2892,29 +2890,6 @@ pub struct PluginReq {
     pub caller: Option<PluginCaller>,
 }
 
-/// Notification from the broker to a plugin.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PluginNotify {
-    pub service_name: String,
-    pub notification: PluginNotification,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PluginUser {
-    pub user_id: UserId,
-    pub settings_nuri: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum PluginNotification {
-    /// The admin changed the status of this plugin:
-    StatusChange(PluginStatus),
-    /// A user (re-)activated the service:
-    ActivatedForUser(PluginUser),
-    /// A user deactivated the service:
-    DeactivatedForUser(PluginUser),
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PluginResp {
     /// The JSON string to forward back to the original caller.
@@ -2931,7 +2906,7 @@ pub struct ServiceSetActivatedReq {
     pub creds: Option<Creds>, // Some for activating, None for deactivating
 }
 
-/// The user tells they have edited the settings of a service:
+/// Signal that the settings have been edited:
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ServiceSettingsChangedReq {
     pub service_name: String,

@@ -456,24 +456,6 @@ impl ServerBroker {
             }
         }
     }
-
-    /** Send this notification to the plugin for that service, without waiting for its answer.
-     * Fail with PluginNotFound if the plugin is not connected. */
-    async fn service_plugin_notify(
-        &self,
-        service_name: &String,
-        notification: PluginNotification,
-    ) -> Result<(), ServerError> {
-        let peer = self
-            .state
-            .read()
-            .await
-            .serving_plugins
-            .get(service_name)
-            .ok_or(ServerError::PluginNotFound)?
-            .peer;
-        self.plugin_notify(&peer, service_name, notification).await
-    }
 }
 
 use async_std::future::timeout;
@@ -1015,21 +997,16 @@ impl IServerBroker for ServerBroker {
         self.state.read().await.service_names.get(peer).cloned()
     }
 
-    async fn plugin_notify(
+    async fn plugin_call_peer(
         &self,
         peer: &DirectPeerId,
-        service_name: &String,
-        notification: PluginNotification,
-    ) -> Result<(), ServerError> {
-        let peer = *peer;
-        let req = PluginNotify {
-            service_name: service_name.clone(),
-            notification,
-        };
-        let pending = BROKER
+        req: PluginReq,
+    ) -> Result<PluginResp, ServerError> {
+        // Avoid holding any lock while the plugin respond:
+        let response = BROKER
             .read()
             .await
-            .prepare_request_to_app::<PluginNotify, EmptyAppResponse>(
+            .prepare_request_to_app::<PluginReq, PluginResp>(
                 peer.slice(),
                 req,
                 PLUGIN_REQUEST_TIMEOUT,
@@ -1038,14 +1015,13 @@ impl IServerBroker for ServerBroker {
                 NgError::ConnectionNotFound => ServerError::PluginNotFound,
                 e => e.into(),
             })?;
-        let service_name = service_name.clone();
-        spawn_and_log_error(async move {
-            if let Err(e) = pending.await {
-                log_err!("Cannot notify plugin {:?} for service {}: {:?}", peer, service_name, e);
-            }
-            Ok(())
-        });
-        Ok(())
+        match response.await {
+            Ok(SoS::Single(res)) => Ok(res),
+            Ok(SoS::Stream(_)) => Err(ServerError::BrokerError),
+            Err(NgError::ServerError(e)) => Err(e),
+            Err(NgError::ProtocolError(ProtocolError::Timeout)) => Err(ServerError::PluginTimeout),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /* Forward a PluginReq message to its final recipient, setting the
@@ -1069,40 +1045,16 @@ impl IServerBroker for ServerBroker {
             .ok_or(ServerError::PluginNotFound)?
             .peer;
         let service_name = req.service_name.clone();
-        // Neither BROKER nor our state must stay locked while the plugin works on it:
-        let response = BROKER
-            .read()
-            .await
-            .prepare_request_to_app::<PluginReq, PluginResp>(
-                peer.slice(),
-                req,
-                PLUGIN_REQUEST_TIMEOUT,
-            )
-            .map_err(|e| match e {
-                NgError::ConnectionNotFound => ServerError::PluginNotFound,
-                e => e.into(),
-            });
-        let response = match response {
-            Ok(res) => res.await,
-            Err(e) => {
-                if e == ServerError::PluginNotFound {
-                    // The plugin is registered but not connected anymore
-                    let mut state = self.state.write().await;
-                    if state.service_names.get(&peer) == Some(&service_name) {
-                        state.service_names.remove(&peer);
-                        state.serving_plugins.remove(&service_name);
-                    }
-                }
-                Err(e.into())
-            },
-        };
-        match response {
-            Ok(SoS::Single(res)) => Ok(res),
-            Ok(SoS::Stream(_)) => Err(ServerError::BrokerError),
-            Err(NgError::ServerError(e)) => Err(e),
-            Err(NgError::ProtocolError(ProtocolError::Timeout)) => Err(ServerError::PluginTimeout),
-            Err(e) => Err(e.into()),
+        let response = self.plugin_call_peer(&peer, req).await;
+        if matches!(response, Err(ServerError::PluginNotFound)) {
+            // The plugin is registered but not connected anymore
+            let mut state = self.state.write().await;
+            if state.service_names.get(&peer) == Some(&service_name) {
+                state.service_names.remove(&peer);
+                state.serving_plugins.remove(&service_name);
+            }
         }
+        response
     }
 
     fn get_repo_pin_status(
@@ -1338,22 +1290,23 @@ impl IServerBroker for ServerBroker {
         }).collect())
     }
 
-    /** Activate a service for that user, including create the settings document
-     * and notifying the plugin.
+    /** Activate a service for that user, including create the settings document.
+     * Returns false if it was already activated. The caller should notify the
+     * plugin then.
      * TODO: Check that this service is enabled */
     async fn service_plugin_activate_for_user(
         &self,
         service_name: &String,
         user_id: &UserId,
         credentials: &Credentials,
-    ) -> Result<(), ServerError> {
+    ) -> Result<bool, ServerError> {
         // FIXME: on reactivation, the flag is set before the credentials are stored:
         // if that fails the service stays activated, and retrying is a no-op.
         let settings_nuri =
             match self.storage.service_plugin_set_activated_for_user(service_name, user_id, true) {
                 Ok(prev) => {
                     if prev.activated {
-                        return Ok(()); // Nothing to do
+                        return Ok(false); // Nothing to do
                     }
                     Some(prev.content.settings_nuri)
                 }
@@ -1388,11 +1341,10 @@ impl IServerBroker for ServerBroker {
             Err(e) => return Err(e.into()),
         };
         // 2. Create an empty settings document, if needed
-        let settings_nuri = match settings_nuri {
+        match settings_nuri {
             // Reuse the former settings
             Some(nuri) => {
                 log_debug!("service_plugin_activate_for_user: reusing former settings ({nuri})");
-                nuri
             },
             None => {
                 // Create a new document in user's private store
@@ -1401,35 +1353,26 @@ impl IServerBroker for ServerBroker {
                     .await?;
                 self.storage
                     .service_plugin_set_user_state(service_name, user_id, &nuri)?;
-                nuri
             }
         };
-        // 3. Notify the plugin. If it is offline, it will catch up when reconnecting
-        let notification = PluginNotification::ActivatedForUser(PluginUser {
-            user_id: *user_id,
-            settings_nuri,
-        });
-        match self.service_plugin_notify(service_name, notification).await {
-            Err(ServerError::PluginNotFound) => Ok(()),
-            res => res,
-        }
+        Ok(true)
     }
 
     /** Deactivate that service for that user.
      * Ie. mark it deactivated, delete the verifier, the credentials, and everything
-     * that's stored, and finally notify the plugin. */
+     * that's stored. */
     async fn service_plugin_deactivate_for_user(
         &self,
         service_name: &String,
         user_id: &UserId,
-    ) -> Result<(), ServerError> {
+    ) -> Result<bool, ServerError> {
         // 1. Set the user-state as deactivated
         let prev =
             self.storage.service_plugin_set_activated_for_user(service_name, user_id, false)?;
         if !prev.activated {
-            return Ok(()); // Nothing to do
+            return Ok(false); // Nothing to do
         }
-        // 2. Delete the verifier, if running. The state lock must be released before notifying.
+        // 2. Delete the verifier, if running
         let verifier = self.state.write().await.verifiers.remove(user_id);
         if let Some(verifier) = verifier {
             verifier.read().await.verifier.close().await;
@@ -1446,15 +1389,7 @@ impl IServerBroker for ServerBroker {
                 return Err(ServerError::StorageError);
             }
         }
-        // 5. Notify the plugin
-        let notification = PluginNotification::DeactivatedForUser(PluginUser {
-            user_id: *user_id,
-            settings_nuri: prev.content.settings_nuri,
-        });
-        match self.service_plugin_notify(service_name, notification).await {
-            Err(ServerError::PluginNotFound) => Ok(()),
-            res => res,
-        }
+        Ok(true)
     }
 
     /** Notify the plugin. Best effort, ignores the answer but wait for it.
@@ -1463,23 +1398,35 @@ impl IServerBroker for ServerBroker {
         &self,
         service_name: &String,
         user_id: &UserId,
+    ) -> Result<(), ServerError> {
+        let request = PluginReq {
+            service_name: service_name.clone(),
+            request_payload: serde_json::json!({
+                "method": "userStateChanged",
+                "user_id": user_id.to_string(),
+            })
+            .to_string(),
+            caller: None,
+        };
+        match self.plugin_request_forward(request, PluginCaller::Broker).await {
+            // If the plugin is offline, it will have to catch up when back
+            Ok(_) | Err(ServerError::PluginNotFound) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /** Called by user app to signal that the settings document have changed.
+     * Set the dirty flag and notify the plugin (if connected). */
+    async fn service_plugin_settings_changed(
+        &self,
+        service_name: &String,
+        user_id: &UserId,
     ) -> Result<ServiceUserStatus, ServerError> {
         // 1. Flag the state before the plugin looks at the settings
         self.storage.service_plugin_set_dirty_for_user(service_name, user_id)?;
         // 2. Tell the plugin. If it is offline, the state stays dirty
-        let request = PluginReq {
-            service_name: service_name.clone(),
-            // The user id needs no escaping:
-            request_payload: format!(
-                r#"{{"method":"settingsChanged","user_id":"{user_id}"}}"#
-            ),
-            caller: None,
-        };
-        match self.plugin_request_forward(request, PluginCaller::Broker).await {
-            Ok(_) | Err(ServerError::PluginNotFound) => (),
-            Err(e) => return Err(e),
-        }
-        // 3. Report where the plugin stands
+        self.service_plugin_user_state_changed(service_name, user_id).await?;
+        // 3. Report if it passed its sniff test
         let user_state = self
             .storage
             .service_plugin_get_user_state(service_name, user_id)?

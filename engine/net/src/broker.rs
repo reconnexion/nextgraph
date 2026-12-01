@@ -133,17 +133,12 @@ pub enum LocalBrokerMessage {
     },
 }
 
-/// What the broker sends to a plugin's handler:
-/// Either a request forwarded from another peer or a notification.
-#[derive(Debug)]
-pub enum PluginIncoming {
-    /// A request needs a oneshot to write the answer into.
-    Request(PluginReq, oneshot::Sender<Result<PluginResp, ServerError>>),
-    Notify(PluginNotify),
-}
+/** What the broker sends to a plugin's handler: a request and a oneshot to write
+ * the answer into. */
+pub type PluginIncoming = (PluginReq, oneshot::Sender<Result<PluginResp, ServerError>>);
 
-/// We don't want to deal with JS here so a handler is just a thing that
-/// receives many `PluginIncoming`s:
+/** We don't want to deal with JS here so a handler is just a thing that
+ * receives many `PluginIncoming`s: */
 pub type PluginHandler = mpsc::UnboundedSender<PluginIncoming>;
 
 pub static BROKER: Lazy<Arc<RwLock<Broker>>> = Lazy::new(|| Arc::new(RwLock::new(Broker::new())));
@@ -164,8 +159,8 @@ pub struct Broker {
     //local_broker: Option<Box<dyn ILocalBroker + Send + Sync + 'a>>,
     local_broker: Option<UnboundedSender<LocalBrokerMessage>>,
 
-    /// Function actually answering `PluginReq` and `PluginNotify` messages.
-    /// Only ever set on plugins (headless app clients).
+    /** Function actually answering `PluginReq` and `PluginNotify` messages.
+     * Only ever set on plugins (headless app clients). */
     plugin_handler: Option<PluginHandler>,
 
     #[cfg(not(target_arch = "wasm32"))]

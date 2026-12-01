@@ -28,6 +28,11 @@
  *
  * See the two implementations of `service_plugin_call` in sdk/lib-wasm/src/lib.rs.
  *
+ * The broker calls plugins too (caller `Broker`) with one of these requests:
+ * - {method: "statusChange", status}: the admin changed the status of the plugin;
+ * - {method: "userStateChanged", user_id}: the user (de)activated the service or edited its
+ *   settings; the plugin reads the user-state to know what to do.
+ *
  * Plugin messages:
  *
  * - PluginRegister (an AppMessage) from a headless (app) client to the broker, to let the broker
@@ -55,7 +60,7 @@ use ng_repo::errors::*;
 use ng_repo::log::*;
 
 use crate::app_protocol::*;
-use crate::broker::{PluginIncoming, BROKER};
+use crate::broker::BROKER;
 use crate::connection::NoiseFSM;
 use crate::types::*;
 use crate::utils::spawn_and_log_error;
@@ -454,7 +459,7 @@ async fn serve_app_plugin_request(
         // A handler is sent the request and a tx to return the response:
         let (tx, rx) = oneshot::channel();
         handler
-            .unbounded_send(PluginIncoming::Request(req, tx))
+            .unbounded_send((req, tx))
             .map_err(|_| ServerError::BrokerError)?;
         rx.await.map_err(|_| ServerError::BrokerError)?
     }
@@ -492,64 +497,6 @@ impl EActor for Actor<'_, PluginReq, PluginResp> {
             fsm.lock().await.send_in_reply_to(reply, id).await?;
             Ok(())
         });
-        Ok(())
-    }
-}
-
-/// PluginNotify, from the broker to a plugin (as an AppMessage).
-
-impl PluginNotify {
-    pub fn get_actor(&self, id: i64) -> Box<dyn EActor> {
-        Actor::<PluginNotify, EmptyAppResponse>::new_responder(id)
-    }
-}
-
-impl TryFrom<ProtocolMessage> for PluginNotify {
-    type Error = ProtocolError;
-    fn try_from(msg: ProtocolMessage) -> Result<Self, Self::Error> {
-        if let AppMessageContentV0::PluginNotify(req) = msg.try_into()? {
-            Ok(req)
-        } else {
-            log_debug!("INVALID AppMessageContentV0::PluginNotify");
-            Err(ProtocolError::InvalidValue)
-        }
-    }
-}
-
-impl From<PluginNotify> for ProtocolMessage {
-    fn from(req: PluginNotify) -> ProtocolMessage {
-        AppMessageContentV0::PluginNotify(req).into()
-    }
-}
-
-impl Actor<'_, PluginNotify, EmptyAppResponse> {}
-
-#[async_trait::async_trait]
-impl EActor for Actor<'_, PluginNotify, EmptyAppResponse> {
-    async fn respond(
-        &mut self,
-        msg: ProtocolMessage,
-        fsm: Arc<Mutex<NoiseFSM>>,
-    ) -> Result<(), ProtocolError> {
-        let req = PluginNotify::try_from(msg)?;
-        let res = {
-            // Only the broker sends notifications, to plugins:
-            if fsm.lock().await.dir().is_server() {
-                Err(ServerError::InvalidRequest)
-            } else {
-                match BROKER.read().await.get_plugin_handler() {
-                    None => Err(ServerError::NotFound),
-                    Some(handler) => handler
-                        .unbounded_send(PluginIncoming::Notify(req))
-                        .map(|_| EmptyAppResponse(()))
-                        .map_err(|_| ServerError::BrokerError),
-                }
-            }
-        };
-        fsm.lock()
-            .await
-            .send_in_reply_to(res.into(), self.id())
-            .await?;
         Ok(())
     }
 }
