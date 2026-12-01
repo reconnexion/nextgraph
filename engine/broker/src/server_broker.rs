@@ -184,6 +184,9 @@ pub struct ServerBroker {
 
     state: RwLock<ServerBrokerState>,
 
+    /// To prevent concurrent creation of 2 verifiers for the same users
+    verifier_gates: Mutex<HashMap<UserId, Arc<Mutex<()>>>>,
+
     path_users: PathBuf,
 
     master_key: Option<SymKey>,
@@ -211,6 +214,7 @@ impl ServerBroker {
                 serving_plugins: HashMap::new(),
                 service_names: HashMap::new(),
             }),
+            verifier_gates: Mutex::new(HashMap::new()),
             master_key,
             path_users,
         }
@@ -346,13 +350,36 @@ impl ServerBroker {
         Ok(())
     }
 
+    /** Returns the verifier of that user, creating it if needed.
+     * The credentials are only used for creation, and read from storage if not
+     * given. */
+    async fn get_or_create_verifier(
+        &self,
+        user_id: &UserId,
+        credentials: Option<&Credentials>,
+    ) -> Result<Arc<RwLock<DetachableVerifier>>, ServerError> {
+        // Concurrent creations for the same user must be prevented:
+        let gate = Arc::clone(self.verifier_gates.lock().await.entry(*user_id).or_default());
+        let _guard = gate.lock().await;
+
+        if let Some(verifier) = self.state.read().await.verifiers.get(user_id) {
+            return Ok(Arc::clone(verifier));
+        }
+        match credentials {
+            Some(credentials) => self.create_new_verifier(user_id, credentials).await,
+            None => {
+                let credentials = self.storage.get_user_credentials(user_id)?;
+                self.create_new_verifier(user_id, &credentials).await
+            }
+        }
+    }
+
     /// Creates, loads and registers a new verifier for that user.
+    /// Only to be called by get_or_create_verifier.
     async fn create_new_verifier(
         &self,
         user_id: &UserId,
         credentials: &Credentials,
-        detach: bool,
-        attached: Option<(DirectPeerId, u64)>,
     ) -> Result<Arc<RwLock<DetachableVerifier>>, ServerError> {
         if *user_id != credentials.user_key.to_pub() {
             log_debug!("InvalidRequest");
@@ -389,7 +416,7 @@ impl ServerBroker {
         }
         //TODO: save opened_branches in user_storage, so that when we open again the verifier, the syncing can work
         verifier.sync().await;
-        let session = DetachableVerifier { detach, attached, verifier };
+        let session = DetachableVerifier { detach: true, attached: None, verifier };
         let mut write_lock = self.state.write().await;
         let verifier = Arc::clone(
             write_lock
@@ -404,30 +431,15 @@ impl ServerBroker {
         Ok(verifier)
     }
 
-    /** Create the initial settings document for that user and service.
-     * Assumes there is no verifier for that user yet. */
+    /// Create the initial settings document for that user and service.
     async fn service_plugin_create_settings(
         &self,
         service_name: &String,
         user_id: &UserId,
         credentials: &Credentials,
     ) -> Result<String, ServerError> {
-        // 1. Create the verifier
-        let verifier_lock_res = {
-            let lock = self.state.read().await;
-            lock.verifiers.get(user_id).map(|l| Arc::clone(l))
-        };
-        let verifier_lock = match verifier_lock_res {
-            Some(_) => {
-                log_err!("Cannot create settings doc for {service_name}: user {user_id} already has a verifier");
-                // TODO: deal with it
-                return Err(ServerError::OtherError);
-            }
-            None => {
-                log_debug!("service_plugin_create_settings: creating the verifier");
-                self.create_new_verifier(user_id, credentials, true, None).await?
-            },
-        };
+        // 1. Get the verifier
+        let verifier_lock = self.get_or_create_verifier(user_id, Some(credentials)).await?;
 
         // 2. Ask it to create the document
         log_debug!("service_plugin_create_settings: creating the settings doc");
@@ -795,35 +807,21 @@ impl IServerBroker for ServerBroker {
         // Check here, before either branch, that `remote` provided matching
         // credentials, or is the plugin peer (serving_plugins) of a service that
         // `user_id` enabled. See also the AppSessionStart actor.
-        let verifier_lock_res = {
-            let lock = self.state.read().await;
-            lock.verifiers.get(user_id).map(|l| Arc::clone(l))
-        };
-        let verifier_lock = match verifier_lock_res {
-            Some(session_lock) => {
-                let mut session = session_lock.write().await;
-                if let Some((peer_id, session_id)) = session.attached {
-                    if peer_id != remote || session_id == req.session_id() {
-                        // remove the previous session
-                        let mut write_lock = self.state.write().await;
-                        let _ = write_lock.remote_apps.remove(&(peer_id, session_id));
-                    }
+        // Headless apps send no credentials, they are then fetched from storage
+        let verifier_lock = self
+            .get_or_create_verifier(user_id, req.credentials().as_ref())
+            .await?;
+        {
+            let mut session = verifier_lock.write().await;
+            if let Some((peer_id, session_id)) = session.attached {
+                if peer_id != remote || session_id == req.session_id() {
+                    // remove the previous session
+                    let mut write_lock = self.state.write().await;
+                    let _ = write_lock.remote_apps.remove(&(peer_id, session_id));
                 }
-                session.attached = Some(id);
-                Arc::clone(&session_lock)
             }
-            None => {
-                // we create and load a new verifier
-                let credentials = if req.credentials().is_none() {
-                    // headless do not have credentials. we fetch them from server_storage
-                    self.storage.get_user_credentials(user_id)?
-                } else {
-                    req.credentials().clone().unwrap()
-                };
-
-                self.create_new_verifier(user_id, &credentials, true, Some(id)).await?
-            }
-        };
+            session.attached = Some(id);
+        }
         let verifier = &verifier_lock.read().await.verifier;
         let res = AppSessionStartResponse::V0(AppSessionStartResponseV0 {
             private_store: *verifier.private_store_id(),
