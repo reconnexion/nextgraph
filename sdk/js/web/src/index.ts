@@ -166,7 +166,8 @@ function rpc(method: string, args?: any): Promise<any> {
                         " failed with ",
                         m.data.ret
                     );
-                    reject(new Error(m.data.ret));
+                    // The engine may already send an Error:
+                    reject(m.data.ret instanceof Error ? m.data.ret : new Error(m.data.ret));
                 }
             };
         });
