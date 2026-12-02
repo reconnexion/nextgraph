@@ -384,6 +384,46 @@ impl ServerBroker {
         }
     }
 
+    /** Release the hold of that service on the user credentials, and tear
+     * everything down if nobody else holds them. Can be repeated after a
+     * failure, since a teardown is decided by the number of remaining holders. */
+    async fn release_credentials(
+        &self,
+        service_name: &String,
+        user_id: &UserId,
+    ) -> Result<(), ServerError> {
+        let gate = self.verifier_gate(user_id).await;
+        let _guard = gate.lock().await;
+        let remaining = self
+            .storage
+            .remove_credentials_holder(user_id, &Self::plugin_holder(service_name))?;
+        if remaining > 0 {
+            return Ok(());
+        }
+        // Delete the verifier, if running. An open session keeps it alive.
+        let verifier = {
+            let mut state = self.state.write().await;
+            if state.remote_apps.values().any(|u| u == user_id) {
+                log_debug!("release_credentials: {user_id} has open sessions");
+                return Ok(());
+            }
+            state.verifiers.remove(user_id)
+        };
+        if let Some(verifier) = verifier {
+            verifier.read().await.verifier.close().await;
+        }
+        // Delete the verifier's files
+        let path = self.verifier_files_path(user_id);
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => {
+                log_err!("Cannot delete {}: {e}", path.display());
+                Err(ServerError::StorageError)
+            }
+        }
+    }
+
     /// Creates, loads and registers a new verifier for that user.
     /// Only to be called by get_or_create_verifier.
     async fn create_new_verifier(
@@ -1375,50 +1415,23 @@ impl IServerBroker for ServerBroker {
     }
 
     /** Deactivate that service for that user.
-     * Ie. mark it deactivated and release its hold on the credentials. If it
-     * was the last holder, delete the credentials, the verifier and its files. */
+     * Ie. release its hold on the credentials and, if it was the last holder,
+     * delete the credentials, the verifier and its files. Only then is the
+     * user state marked deactivated, so that a failure can be retried. */
     async fn service_plugin_deactivate_for_user(
         &self,
         service_name: &String,
         user_id: &UserId,
     ) -> Result<bool, ServerError> {
-        // 1. Set the user-state as deactivated
-        let prev =
-            self.storage.service_plugin_set_activated_for_user(service_name, user_id, false)?;
-        if !prev.activated {
+        let user_state = self
+            .storage
+            .service_plugin_get_user_state(service_name, user_id)?
+            .ok_or(ServerError::NotFound)?;
+        if !user_state.activated {
             return Ok(false); // Nothing to do
         }
-        // 2. Release the credentials
-        let gate = self.verifier_gate(user_id).await;
-        let _guard = gate.lock().await;
-        let remaining = self
-            .storage
-            .remove_credentials_holder(user_id, &Self::plugin_holder(service_name))?;
-        if remaining > 0 {
-            return Ok(true);
-        }
-        // 3. Delete the verifier, if running. An open session keeps it alive.
-        let verifier = {
-            let mut state = self.state.write().await;
-            if state.remote_apps.values().any(|u| u == user_id) {
-                log_debug!("service_plugin_deactivate_for_user: {user_id} has open sessions");
-                return Ok(true);
-            }
-            state.verifiers.remove(user_id)
-        };
-        if let Some(verifier) = verifier {
-            verifier.read().await.verifier.close().await;
-        }
-        // 4. Delete the verifier's files
-        let path = self.verifier_files_path(user_id);
-        match std::fs::remove_dir_all(&path) {
-            Ok(()) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => {
-                log_err!("Cannot delete {}: {e}", path.display());
-                return Err(ServerError::StorageError);
-            }
-        }
+        self.release_credentials(service_name, user_id).await?;
+        self.storage.service_plugin_set_activated_for_user(service_name, user_id, false)?;
         Ok(true)
     }
 
