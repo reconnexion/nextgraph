@@ -134,6 +134,31 @@ pub(crate) struct OverlayInfo {
     pub repos: HashMap<RepoHash, RepoInfo>,
 }
 
+/* FIXME: The verifier of a user, and the session using it.
+ *
+ * There is one verifier per user, and at most one session `attached` to it: the
+ * newest one (app_session_start). A session taking over from another removes
+ * the latter's `remote_apps` entry, so its next request is rejected, before
+ * being executed, with SessionNotFound (other peer) or SessionDetached (same
+ * peer, other session id). This fits one client per user, but not service
+ * plugins: each plugin opens its own session for the user, and they keep
+ * kicking each other out.
+ *
+ * Allowing several sessions on one verifier could be done by dropping
+ * `attached` (`remote_apps` already maps sessions to users) and closing the
+ * verifier only along with the user's last session. Requests are already
+ * serialized by the lock around this struct. What remains to be assessed:
+ * - the sessions would share the verifier's state, such as the open branches
+ *   and their subscriptions (Verifier::create_branch_subscription keeps one per
+ *   branch): does a second session subscribing to the same branch, or closing
+ *   it, disturb the first?
+ * - requests of different sessions interleave, so a session can no longer
+ *   assume that nothing changed between two of its requests;
+ * - what happens to the events of a subscription when its session stops while
+ *   others remain;
+ * - `detach` is sent by the client but ignored: verifiers are always
+ *   detachable, and force_close is the only way to destroy one at stop.
+ */
 struct DetachableVerifier {
     detach: bool,
     attached: Option<(DirectPeerId, u64)>,
