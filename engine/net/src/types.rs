@@ -3395,8 +3395,8 @@ pub enum PluginStatus {
     Denied,   // this decision is final for the plugin (can be reverted though)
 }
 
-/** Service from a user point of view: only visible if enabled, with the
- * service name, is it activated and what's the settings file if any. */
+/** Service from a user point of view: only visible if enabled or activated, with
+ * the service name, is it activated and what's the settings file if any. */
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AvailableService {
     pub service_name: String,

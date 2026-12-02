@@ -1394,8 +1394,8 @@ impl IServerBroker for ServerBroker {
 
     /** Activate a service for that user, including create the settings document.
      * Returns false if it was already activated. The caller should notify the
-     * plugin then.
-     * TODO: Check that this service is enabled */
+     * plugin then. Fails with PluginNotEnabled if no plugin of that name is
+     * enabled. */
     async fn service_plugin_activate_for_user(
         &self,
         service_name: &String,
@@ -1404,6 +1404,9 @@ impl IServerBroker for ServerBroker {
     ) -> Result<bool, ServerError> {
         let settings_nuri = match self.storage.service_plugin_get_user_state(service_name, user_id)? {
             Some(prev) if prev.activated => return Ok(false), // Nothing to do
+            _ if !self.storage.service_plugin_is_enabled(service_name)? => {
+                return Err(ServerError::PluginNotEnabled);
+            }
             Some(prev) => Some(prev.content.settings_nuri),
             /* The interesting case: when the key and settings do not exist yet.
              * We will have to create a new settings document, but first the

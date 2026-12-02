@@ -300,6 +300,7 @@ pub enum ServerError {
     PluginError,  // The plugin handler failed
     PluginTimeout,  // The plugin took too long
     CredentialsMismatch,  // Received credentials differ from the ones already stored
+    PluginNotEnabled,  // The service has no plugin enabled by the admin
 }
 
 impl From<StorageError> for ServerError {

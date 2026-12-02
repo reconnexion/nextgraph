@@ -850,23 +850,35 @@ impl RocksDbServerStorage {
     pub(crate) fn service_plugin_get(&self, name: &String, peer_id: &DirectPeerId) -> Result<ng_net::types::ServicePlugin, StorageError> {
         ServicePlugin::get(&self.core_storage, name, peer_id)
     }
-    /* Returns the list of service-name × user_state of all enabled services
-     * available for a given user. */
+    /* Returns the list of service-name × user_state of the services available
+     * for a given user: the enabled ones, and the ones the user has activated
+     * even if they got disabled since, so that the user can deactivate them. */
     pub(crate) fn service_plugin_list_user_states(&self, user_id: &UserId) -> Result<Vec<(String, Option<HydratedUserState>)>, StorageError> {
-        let mut user_states = vec![];
+        let mut user_states: Vec<(String, Option<HydratedUserState>)> = vec![];
         for srv in self.service_plugin_list()? {
-            if srv.status == PluginStatus::Enabled {
-                match UserStates::find(&self.core_storage, &srv.service_name, user_id) {
-                    Ok(user_state) =>
-                        user_states.push((srv.service_name, Some(user_state))),
-                    Err(StorageError::NotFound) =>
-                        user_states.push((srv.service_name, None)),
-                    Err(e) =>
-                        return Err(e),
-                }
+            // Several plugins (peers) may have registered the same name:
+            if user_states.iter().any(|(name, _)| *name == srv.service_name) {
+                continue;
+            }
+            let user_state = match UserStates::find(&self.core_storage, &srv.service_name, user_id) {
+                Ok(user_state) => Some(user_state),
+                Err(StorageError::NotFound) => None,
+                Err(e) => return Err(e),
+            };
+            let activated = user_state.as_ref().map_or(false, |u| u.activated);
+            if srv.status == PluginStatus::Enabled || activated {
+                user_states.push((srv.service_name, user_state));
             }
         }
         Ok(user_states)
+    }
+
+    /// Is any plugin registered for that service name enabled?
+    pub(crate) fn service_plugin_is_enabled(&self, service_name: &String) -> Result<bool, StorageError> {
+        Ok(self
+            .service_plugin_list()?
+            .iter()
+            .any(|srv| srv.service_name == *service_name && srv.status == PluginStatus::Enabled))
     }
 
     /// Returns the user state for that service, if any
