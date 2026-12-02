@@ -875,6 +875,9 @@ impl IServerBroker for ServerBroker {
         let verifier_lock = self
             .get_or_create_verifier(user_id, req.credentials().as_ref())
             .await?;
+        // FIXME: the verifier may be closed by app_session_stop (force close)
+        // between get_or_create_verifier and here, leaving this session attached
+        // to a closed verifier.
         // The newest session takes the verifier over from the one attached:
         let (taken_over, res) = {
             let mut session = verifier_lock.write().await;
@@ -947,7 +950,10 @@ impl IServerBroker for ServerBroker {
         let must_be_destroyed = {
             let mut verifier_lock = session.write().await;
             if !req.is_force_close() && verifier_lock.detach {
-                verifier_lock.attached = None;
+                // Another session may have taken the verifier over since:
+                if verifier_lock.attached == Some(id) {
+                    verifier_lock.attached = None;
+                }
                 false
             } else {
                 true
