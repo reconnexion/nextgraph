@@ -182,6 +182,9 @@ pub struct ServerBrokerState {
 pub struct ServerBroker {
     storage: RocksDbServerStorage,
 
+    /** Lock order: a verifier gate, then `state`.
+     * A verifier's own lock may be held for long (a request is running), so never wait
+     * either the verifier's lock or this one while holding the other. */
     state: RwLock<ServerBrokerState>,
 
     /// To prevent concurrent creation of 2 verifiers for the same users
@@ -424,8 +427,19 @@ impl ServerBroker {
         }
     }
 
-    /// Creates, loads and registers a new verifier for that user.
-    /// Only to be called by get_or_create_verifier.
+    /** Removes the verifier of that user, if any, and closes it. The gate keeps
+     * a new one from being created until the former has released its files. */
+    async fn close_verifier(&self, user_id: &UserId) {
+        let gate = self.verifier_gate(user_id).await;
+        let _guard = gate.lock().await;
+        let verifier = self.state.write().await.verifiers.remove(user_id);
+        if let Some(verifier) = verifier {
+            verifier.read().await.verifier.close().await;
+        }
+    }
+
+    /** Creates, loads and registers a new verifier for that user.
+     * Only to be called by get_or_create_verifier. */
     async fn create_new_verifier(
         &self,
         user_id: &UserId,
@@ -861,42 +875,49 @@ impl IServerBroker for ServerBroker {
         let verifier_lock = self
             .get_or_create_verifier(user_id, req.credentials().as_ref())
             .await?;
-        {
+        // The newest session takes the verifier over from the one attached:
+        let (taken_over, res) = {
             let mut session = verifier_lock.write().await;
-            if let Some((peer_id, session_id)) = session.attached {
-                if peer_id != remote || session_id == req.session_id() {
-                    // remove the previous session
-                    let mut write_lock = self.state.write().await;
-                    let _ = write_lock.remote_apps.remove(&(peer_id, session_id));
-                }
-            }
+            let taken_over = session
+                .attached
+                .filter(|(peer_id, session_id)| *peer_id != remote || *session_id == req.session_id());
             session.attached = Some(id);
-        }
-        let verifier = &verifier_lock.read().await.verifier;
-        let res = AppSessionStartResponse::V0(AppSessionStartResponseV0 {
-            private_store: *verifier.private_store_id(),
-            protected_store: *verifier.protected_store_id(),
-            public_store: *verifier.public_store_id(),
-        });
-        let mut write_lock = self.state.write().await;
-        if let Some(previous_user) = write_lock.remote_apps.insert(id, *user_id) {
-            // weird. another session was opened for this id.
-            // we have to stop it otherwise it would be dangling.
-            if previous_user != *user_id {
-                if let Some(previous_session_lock) = write_lock
+            let verifier = &session.verifier;
+            (
+                taken_over,
+                AppSessionStartResponse::V0(AppSessionStartResponseV0 {
+                    private_store: *verifier.private_store_id(),
+                    protected_store: *verifier.protected_store_id(),
+                    public_store: *verifier.public_store_id(),
+                }),
+            )
+        };
+        let previous_verifier = {
+            let mut write_lock = self.state.write().await;
+            if let Some(taken_over) = taken_over {
+                write_lock.remote_apps.remove(&taken_over);
+            }
+            match write_lock.remote_apps.insert(id, *user_id) {
+                // weird. another session was opened for this id.
+                // we have to stop it otherwise it would be dangling.
+                Some(previous_user) if previous_user != *user_id => write_lock
                     .verifiers
                     .get(&previous_user)
-                    .map(|v| Arc::clone(v))
-                {
-                    let mut previous_session = previous_session_lock.write().await;
-                    if previous_session.detach {
-                        previous_session.attached = None;
-                    } else {
-                        // we stop it and drop it
-                        let verifier = write_lock.verifiers.remove(&previous_user);
-                        verifier.unwrap().read().await.verifier.close().await;
-                    }
+                    .map(|v| (previous_user, Arc::clone(v))),
+                _ => None,
+            }
+        };
+        if let Some((previous_user, previous_verifier)) = previous_verifier {
+            let detach = {
+                let mut previous_session = previous_verifier.write().await;
+                if previous_session.detach {
+                    previous_session.attached = None;
                 }
+                previous_session.detach
+            };
+            if !detach {
+                // we stop it and drop it
+                self.close_verifier(&previous_user).await;
             }
         }
         Ok(res)
@@ -909,8 +930,8 @@ impl IServerBroker for ServerBroker {
     ) -> Result<EmptyAppResponse, ServerError> {
         let id = (*remote_peer_id, req.session_id());
 
-        let mut write_lock = self.state.write().await;
-        let must_be_destroyed = {
+        let (session_user, session) = {
+            let mut write_lock = self.state.write().await;
             let session_user = write_lock
                 .remote_apps
                 .remove(&id)
@@ -921,17 +942,19 @@ impl IServerBroker for ServerBroker {
                     .get(&session_user)
                     .ok_or(ServerError::SessionNotFound)?,
             );
+            (session_user, session)
+        };
+        let must_be_destroyed = {
             let mut verifier_lock = session.write().await;
             if !req.is_force_close() && verifier_lock.detach {
                 verifier_lock.attached = None;
-                None
+                false
             } else {
-                Some(session_user)
+                true
             }
         };
-        if let Some(user) = must_be_destroyed {
-            let verifier = write_lock.verifiers.remove(&user);
-            verifier.unwrap().read().await.verifier.close().await;
+        if must_be_destroyed {
+            self.close_verifier(&session_user).await;
         }
         Ok(EmptyAppResponse(()))
     }
