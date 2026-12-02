@@ -221,21 +221,26 @@ impl RocksDbServerStorage {
         Account::create(&user_id, is_admin, &self.accounts_storage)?;
         Ok(())
     }
-    pub(crate) fn add_credentials(
+    pub(crate) fn add_credentials_holder(
         &self,
         user_id: &PubKey,
         credentials: &Credentials,
+        holder: &str,
     ) -> Result<(), ProtocolError> {
-        log_debug!("add_credentials {user_id}");
+        log_debug!("add_credentials_holder {user_id} {holder}");
         let acc = Account::open(&user_id, &self.accounts_storage)?;
-        acc.add_credentials(credentials)?;
+        acc.add_credentials_holder(credentials, holder)?;
         Ok(())
     }
-    pub(crate) fn remove_credentials(&self, user_id: &PubKey) -> Result<(), ProtocolError> {
-        log_debug!("del_credentials {user_id}");
+    /// Returns the number of holders left; caller should delete the creds when 0.
+    pub(crate) fn remove_credentials_holder(
+        &self,
+        user_id: &PubKey,
+        holder: &str,
+    ) -> Result<usize, ProtocolError> {
+        log_debug!("remove_credentials_holder {user_id} {holder}");
         let acc = Account::open(&user_id, &self.accounts_storage)?;
-        acc.remove_credentials()?;
-        Ok(())
+        Ok(acc.remove_credentials_holder(holder)?)
     }
     pub(crate) fn add_user_credentials(
         &self,

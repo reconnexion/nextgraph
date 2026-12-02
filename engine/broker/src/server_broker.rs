@@ -350,6 +350,16 @@ impl ServerBroker {
         Ok(())
     }
 
+    /// Used when storing the creds of a user activating a service
+    fn plugin_holder(service_name: &str) -> String {
+        format!("plugin:{service_name}")
+    }
+
+    /// Serializing, for that user, verifier creation and teardown.
+    async fn verifier_gate(&self, user_id: &UserId) -> Arc<Mutex<()>> {
+        Arc::clone(self.verifier_gates.lock().await.entry(*user_id).or_default())
+    }
+
     /** Returns the verifier of that user, creating it if needed.
      * The credentials are only used for creation, and read from storage if not
      * given. */
@@ -359,7 +369,7 @@ impl ServerBroker {
         credentials: Option<&Credentials>,
     ) -> Result<Arc<RwLock<DetachableVerifier>>, ServerError> {
         // Concurrent creations for the same user must be prevented:
-        let gate = Arc::clone(self.verifier_gates.lock().await.entry(*user_id).or_default());
+        let gate = self.verifier_gate(user_id).await;
         let _guard = gate.lock().await;
 
         if let Some(verifier) = self.state.read().await.verifiers.get(user_id) {
@@ -1314,29 +1324,37 @@ impl IServerBroker for ServerBroker {
                 Err(StorageError::NotFound) => None,
                 Err(e) => return Err(e.into()),
             };
-        /* 1. Store the user credentials. In the (rare) case where it's already
-         * stored, reuse them or we won't be able to use the existing verifier. */
-        let credentials = match self.storage.get_user_credentials(user_id) {
-            Ok(stored) => {
-                /* It's worth checking that the non random fields have the expected
-                 * values, though: */
-                if stored.user_key != credentials.user_key
-                    || stored.read_cap != credentials.read_cap
-                    || stored.private_store != credentials.private_store
-                    || stored.protected_store != credentials.protected_store
-                    || stored.public_store != credentials.public_store
-                {
-                    log_err!("service_plugin_activate_for_user: received credentials for {user_id} \
-                              differ from previously stored ones");
-                    return Err(ServerError::CredentialsMismatch);
+        /* 1. Store the user credentials, with this service as a holder. In case
+         * they are already stored, reuse them (random fields are required for the
+         * current verifier).  The gate makes this exclusive. */
+        let gate = self.verifier_gate(user_id).await;
+        let credentials = {
+            let _guard = gate.lock().await;
+            let credentials = match self.storage.get_user_credentials(user_id) {
+                Ok(stored) => {
+                    /* It's worth checking that the non random fields have the
+                     * expected values, though: */
+                    if stored.user_key != credentials.user_key
+                        || stored.read_cap != credentials.read_cap
+                        || stored.private_store != credentials.private_store
+                        || stored.protected_store != credentials.protected_store
+                        || stored.public_store != credentials.public_store
+                    {
+                        log_err!("service_plugin_activate_for_user: received credentials for {user_id} \
+                                  differ from previously stored ones");
+                        return Err(ServerError::CredentialsMismatch);
+                    }
+                    stored
                 }
-                stored
-            }
-            Err(ProtocolError::NotFound) => {
-                self.storage.add_credentials(user_id, credentials)?;
-                credentials.clone()
-            }
-            Err(e) => return Err(e.into()),
+                Err(ProtocolError::NotFound) => credentials.clone(),
+                Err(e) => return Err(e.into()),
+            };
+            self.storage.add_credentials_holder(
+                user_id,
+                &credentials,
+                &Self::plugin_holder(service_name),
+            )?;
+            credentials
         };
         // 2. Create an empty settings document, if needed
         match settings_nuri {
@@ -1357,8 +1375,8 @@ impl IServerBroker for ServerBroker {
     }
 
     /** Deactivate that service for that user.
-     * Ie. mark it deactivated, delete the verifier, the credentials, and everything
-     * that's stored. */
+     * Ie. mark it deactivated and release its hold on the credentials. If it
+     * was the last holder, delete the credentials, the verifier and its files. */
     async fn service_plugin_deactivate_for_user(
         &self,
         service_name: &String,
@@ -1370,13 +1388,27 @@ impl IServerBroker for ServerBroker {
         if !prev.activated {
             return Ok(false); // Nothing to do
         }
-        // 2. Delete the verifier, if running
-        let verifier = self.state.write().await.verifiers.remove(user_id);
+        // 2. Release the credentials
+        let gate = self.verifier_gate(user_id).await;
+        let _guard = gate.lock().await;
+        let remaining = self
+            .storage
+            .remove_credentials_holder(user_id, &Self::plugin_holder(service_name))?;
+        if remaining > 0 {
+            return Ok(true);
+        }
+        // 3. Delete the verifier, if running. An open session keeps it alive.
+        let verifier = {
+            let mut state = self.state.write().await;
+            if state.remote_apps.values().any(|u| u == user_id) {
+                log_debug!("service_plugin_deactivate_for_user: {user_id} has open sessions");
+                return Ok(true);
+            }
+            state.verifiers.remove(user_id)
+        };
         if let Some(verifier) = verifier {
             verifier.read().await.verifier.close().await;
         }
-        // 3. Remove the credentials
-        self.storage.remove_credentials(&user_id)?;
         // 4. Delete the verifier's files
         let path = self.verifier_files_path(user_id);
         match std::fs::remove_dir_all(&path) {

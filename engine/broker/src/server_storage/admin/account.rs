@@ -10,6 +10,7 @@
 //! User account Storage (Object Key/Col/Value Mapping)
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -18,7 +19,7 @@ use std::time::SystemTime;
 use serde_bare::{from_slice, to_vec};
 
 use ng_repo::errors::StorageError;
-use ng_repo::kcv_storage::KCVStorage;
+use ng_repo::kcv_storage::{KCVStorage, WriteTransaction};
 #[allow(unused_imports)]
 use ng_repo::log::*;
 use ng_repo::types::UserId;
@@ -56,6 +57,10 @@ impl<'a> Account<'a> {
      * broker, which stores their full creds in this key. In practice, this is
      * only used by headless mode local brokers. */
     const CREDENTIALS: u8 = b'c';
+    /* Who needs the stored credentials: a BTreeSet<String>. The credentials are
+     * deleted along with their last holder. Missing while credentials exist, it
+     * means they are held by HOLDER_LEGACY, which is never released. */
+    const CREDS_HOLDERS: u8 = b'h';
     const STATS_NET: u8 = b'n';  // value = NetStats
     const STATS_STORAGE: u8 = b's';  // value = StorageStats
     const STATS_FIRST_SEEN: u8 = b'f';  // value = i64
@@ -67,9 +72,10 @@ impl<'a> Account<'a> {
         //Self::USER_KEYS,
     ];
 
-    const ALL_ACCOUNT_PROPERTIES: [u8; 6] = [
+    const ALL_ACCOUNT_PROPERTIES: [u8; 7] = [
         Self::ADMIN,
         Self::CREDENTIALS,
+        Self::CREDS_HOLDERS,
         Self::STATS_NET,
         Self::STATS_STORAGE,
         Self::STATS_FIRST_SEEN,
@@ -298,13 +304,85 @@ impl<'a> Account<'a> {
         )
     }
 
-    pub fn remove_credentials(&self) -> Result<(), StorageError> {
-        self.storage.del(
-            Self::PREFIX_ACCOUNT,
-            &to_vec(&self.id)?,
-            Some(Self::CREDENTIALS),
-            &None,
-        )
+    /// Holder of credentials that predate the holders set.
+    const HOLDER_LEGACY: &'static str = "legacy";
+
+    /// The holders of the stored credentials (none if there are no credentials).
+    fn read_holders(&self, tx: &dyn WriteTransaction) -> Result<BTreeSet<String>, StorageError> {
+        let id = to_vec(&self.id)?;
+        match tx.get(Self::PREFIX_ACCOUNT, &id, Some(Self::CREDS_HOLDERS), &None) {
+            Ok(ser) => Ok(from_slice(&ser)?),
+            Err(StorageError::NotFound) => {
+                match tx.get(Self::PREFIX_ACCOUNT, &id, Some(Self::CREDENTIALS), &None) {
+                    Ok(_) => Ok(BTreeSet::from([Self::HOLDER_LEGACY.to_string()])),
+                    Err(StorageError::NotFound) => Ok(BTreeSet::new()),
+                    Err(e) => Err(e),
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Make `holder` a holder of the credentials, storing them if there are none.
+    pub fn add_credentials_holder(
+        &self,
+        credentials: &Credentials,
+        holder: &str,
+    ) -> Result<(), StorageError> {
+        if !self.exists() {
+            return Err(StorageError::BackendError);
+        }
+        self.storage.write_transaction(&mut |tx| {
+            let id = to_vec(&self.id)?;
+            let mut holders = self.read_holders(tx)?;
+            if holders.is_empty() {
+                tx.put(
+                    Self::PREFIX_ACCOUNT,
+                    &id,
+                    Some(Self::CREDENTIALS),
+                    &to_vec(credentials)?,
+                    &None,
+                )?;
+            }
+            holders.insert(holder.to_string());
+            tx.replace(
+                Self::PREFIX_ACCOUNT,
+                &id,
+                Some(Self::CREDS_HOLDERS),
+                &to_vec(&holders)?,
+                &None,
+            )
+        })
+    }
+
+    /** Release `holder`, deleting the credentials if it was the last.
+     * Returns the number of remaining holders (so the caller can close the associated
+     * verifier). */
+    pub fn remove_credentials_holder(&self, holder: &str) -> Result<usize, StorageError> {
+        let mut remaining = 0;
+        self.storage.write_transaction(&mut |tx| {
+            let id = to_vec(&self.id)?;
+            let mut holders = self.read_holders(tx)?;
+            holders.remove(holder);
+            remaining = holders.len();
+            if holders.is_empty() {
+                tx.del_all(
+                    Self::PREFIX_ACCOUNT,
+                    &id,
+                    &[Self::CREDENTIALS, Self::CREDS_HOLDERS],
+                    &None,
+                )
+            } else {
+                tx.replace(
+                    Self::PREFIX_ACCOUNT,
+                    &id,
+                    Some(Self::CREDS_HOLDERS),
+                    &to_vec(&holders)?,
+                    &None,
+                )
+            }
+        })?;
+        Ok(remaining)
     }
 
     pub fn get_credentials(&self) -> Result<Credentials, StorageError> {
