@@ -86,7 +86,7 @@ impl EActor for Actor<'_, DelUser, AdminResponse> {
     ) -> Result<(), ProtocolError> {
         let req = DelUser::try_from(msg)?;
         let sb = { BROKER.read().await.get_server_broker()? };
-        let res = { sb.read().await.del_user(req.user()) };
+        let res = { sb.read().await.del_user(req.user()).await };
         let response: AdminResponseV0 = res.into();
         fsm.lock().await.send(response.into()).await?;
         Ok(())

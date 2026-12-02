@@ -255,11 +255,23 @@ impl RocksDbServerStorage {
         //acc.add_user_keys(&storage_key, &peer_priv_key)?;
         Ok(())
     }
+    /** Deletes the user states of that user, returning the names of the
+     * services that had one. */
+    pub(crate) fn service_plugin_delete_user_states(&self, user_id: &UserId) -> Result<Vec<String>, StorageError> {
+        let mut services = vec![];
+        for srv in self.service_plugin_list()? {
+            if !services.contains(&srv.service_name)
+                && UserStates::delete(&self.core_storage, &srv.service_name, user_id)?
+            {
+                services.push(srv.service_name);
+            }
+        }
+        Ok(services)
+    }
     pub(crate) fn del_user(&self, user_id: PubKey) -> Result<(), ProtocolError> {
         log_debug!("del_user {user_id}");
         let acc = Account::open(&user_id, &self.accounts_storage)?;
         acc.del()?;
-        // TODO: stop the verifier, if any
         Ok(())
     }
     pub(crate) fn modify_user(&self, user_id: PubKey, set_admin: bool) -> Result<(), ProtocolError> {

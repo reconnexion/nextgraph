@@ -440,7 +440,10 @@ impl ServerBroker {
         if let Some(verifier) = verifier {
             verifier.read().await.verifier.close().await;
         }
-        // Delete the verifier's files
+        self.delete_verifier_files(user_id)
+    }
+
+    fn delete_verifier_files(&self, user_id: &UserId) -> Result<(), ServerError> {
         let path = self.verifier_files_path(user_id);
         match std::fs::remove_dir_all(&path) {
             Ok(()) => Ok(()),
@@ -450,6 +453,22 @@ impl ServerBroker {
                 Err(ServerError::StorageError)
             }
         }
+    }
+
+    /** Ends the sessions of that user, then closes their verifier and deletes
+     * its files. */
+    async fn destroy_verifier(&self, user_id: &UserId) -> Result<(), ServerError> {
+        let gate = self.verifier_gate(user_id).await;
+        let _guard = gate.lock().await;
+        let verifier = {
+            let mut state = self.state.write().await;
+            state.remote_apps.retain(|_, user| user != user_id);
+            state.verifiers.remove(user_id)
+        };
+        if let Some(verifier) = verifier {
+            verifier.read().await.verifier.close().await;
+        }
+        self.delete_verifier_files(user_id)
     }
 
     /** Removes the verifier of that user, if any, and closes it. The gate keeps
@@ -746,8 +765,24 @@ impl IServerBroker for ServerBroker {
         self.storage.add_user(user_id, is_admin)
     }
 
-    fn del_user(&self, user_id: PubKey) -> Result<(), ProtocolError> {
-        self.storage.del_user(user_id)
+    /** Deletes the user, along with their user states, verifier and files.
+     * The steps can be repeated after a failure, as long as the last one has not
+     * run. Plugins are notified. */
+    async fn del_user(&self, user_id: PubKey) -> Result<(), ProtocolError> {
+        let services = self.storage.service_plugin_delete_user_states(&user_id)?;
+        let res = match self.destroy_verifier(&user_id).await {
+            Ok(()) => self.storage.del_user(user_id),
+            Err(e) => {
+                log_err!("del_user: cannot destroy the verifier of {user_id}: {e:?}");
+                Err(ProtocolError::BrokerError)
+            }
+        };
+        for service_name in services {
+            if let Err(e) = self.service_plugin_user_state_changed(&service_name, &user_id).await {
+                log_err!("Plugin of {service_name} failed for user {user_id}: {e:?}");
+            }
+        }
+        res
     }
     fn modify_user(&self, user_id: PubKey, set_admin: bool) -> Result<(), ProtocolError> {
         self.storage.modify_user(user_id, set_admin)

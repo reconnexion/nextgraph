@@ -182,6 +182,26 @@ impl UserStates {
         Ok(done)
     }
 
+    /** Delete the user state of that user for that service, if any.
+     * Returns whether there was one. */
+    pub fn delete(
+        storage: &dyn KCVStorage,
+        service_name: &String,
+        user_id: &UserId,
+    ) -> Result<bool, StorageError> {
+        let mut deleted = false;
+        storage.write_transaction(&mut |tx| match Self::find(tx, service_name, user_id) {
+            Ok(user_state) => {
+                let k = Self::key(service_name, user_id, user_state.activated, user_state.status);
+                deleted = true;
+                tx.del(Self::PREFIX, &k, None, &None)
+            }
+            Err(StorageError::NotFound) => Ok(()),
+            Err(e) => Err(e),
+        })?;
+        Ok(deleted)
+    }
+
     /** Create a new user state (activated, dirty).
      * Fails if there is already one, which should not happen unless the same
      * user activates the same service very quickly. */
