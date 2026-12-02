@@ -1084,6 +1084,16 @@ pub enum AppPluginUserStateResp {
     V0(Option<HydratedUserState>),
 }
 
+/// Sent by a plugin to get its users whose state is pending, see
+/// UserStates::list_pending:
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AppPluginPendingUsers;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum AppPluginPendingUsersResp {
+    V0(Vec<UserId>),
+}
+
 /// Sent by a plugin to set the status of one of its users:
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppPluginSetUserState {

@@ -2379,6 +2379,19 @@ pub async fn plugin_user_state(user_id: String) -> Result<JsValue, String> {
     Ok(serde_wasm_bindgen::to_value(&user_state).unwrap())
 }
 
+/// For a registered plugin: returns the ids of the users whose state is pending, ie. Dirty
+/// (to look at) or Acknowledged (perhaps interrupted), activated or not. To be called after
+/// (re)connecting, to catch up.
+#[cfg(wasmpack_target = "nodejs")]
+#[wasm_bindgen]
+pub async fn plugin_list_pending_users() -> Result<JsValue, String> {
+    let users = nextgraph::local_broker::plugin_list_pending_users()
+        .await
+        .map_err(|e: NgError| e.to_string())?;
+    let users: Vec<String> = users.iter().map(|u| u.to_string()).collect();
+    Ok(serde_wasm_bindgen::to_value(&users).unwrap())
+}
+
 #[cfg(wasmpack_target = "nodejs")]
 async fn plugin_call_back(
     callback: &js_sys::Function,

@@ -48,7 +48,9 @@
  * - PluginUserState (AppMessage) from a plugin to the broker, to get the state of one of
  *   its users; answered with PluginUserStateResp;
  * - PluginSetUserState (AppMessage) from a plugin to the broker, to set the status (and
- *   state) of one of its users; answered with PluginSetUserStateResp.
+ *   state) of one of its users; answered with PluginSetUserStateResp;
+ * - PluginPendingUsers (AppMessage) from a plugin to the broker, to list its users whose
+ *   state is pending; answered with PluginPendingUsersResp.
  */
 
 use std::sync::Arc;
@@ -232,6 +234,95 @@ impl EActor for Actor<'_, AppPluginUserState, AppPluginUserStateResp> {
                 let sb = BROKER.read().await.get_server_broker()?;
                 let lock = sb.read().await;
                 lock.app_plugin_user_state(req, &remote).await
+            }
+        };
+        let app_message: AppMessage = match res {
+            Err(e) => e.into(),
+            Ok(o) => o.into(),
+        };
+        fsm.lock()
+            .await
+            .send_in_reply_to(app_message.into(), self.id())
+            .await?;
+        Ok(())
+    }
+}
+
+/// PluginPendingUsers, from a plugin to the broker (an AppMessage).
+
+impl AppPluginPendingUsers {
+    pub fn get_actor(&self, id: i64) -> Box<dyn EActor> {
+        Actor::<AppPluginPendingUsers, AppPluginPendingUsersResp>::new_responder(id)
+    }
+}
+
+impl TryFrom<ProtocolMessage> for AppPluginPendingUsers {
+    type Error = ProtocolError;
+    fn try_from(msg: ProtocolMessage) -> Result<Self, Self::Error> {
+        if let AppMessageContentV0::PluginPendingUsers(req) = msg.try_into()? {
+            Ok(req)
+        } else {
+            log_debug!("INVALID AppMessageContentV0::PluginPendingUsers");
+            Err(ProtocolError::InvalidValue)
+        }
+    }
+}
+
+impl From<AppPluginPendingUsers> for ProtocolMessage {
+    fn from(req: AppPluginPendingUsers) -> ProtocolMessage {
+        AppMessageContentV0::PluginPendingUsers(req).into()
+    }
+}
+
+impl TryFrom<ProtocolMessage> for AppPluginPendingUsersResp {
+    type Error = ProtocolError;
+    fn try_from(msg: ProtocolMessage) -> Result<Self, Self::Error> {
+        if let AppMessageContentV0::PluginPendingUsersResp(res) = msg.try_into()? {
+            Ok(res)
+        } else {
+            log_debug!("INVALID AppMessageContentV0::PluginPendingUsersResp");
+            Err(ProtocolError::InvalidValue)
+        }
+    }
+}
+
+impl From<AppPluginPendingUsersResp> for AppMessage {
+    fn from(res: AppPluginPendingUsersResp) -> AppMessage {
+        AppMessage::V0(AppMessageV0 {
+            id: 0,
+            result: 0,
+            content: AppMessageContentV0::PluginPendingUsersResp(res),
+        })
+    }
+}
+
+impl From<AppPluginPendingUsersResp> for ProtocolMessage {
+    fn from(res: AppPluginPendingUsersResp) -> ProtocolMessage {
+        let msg: AppMessage = res.into();
+        msg.into()
+    }
+}
+
+impl Actor<'_, AppPluginPendingUsers, AppPluginPendingUsersResp> {}
+
+#[async_trait::async_trait]
+impl EActor for Actor<'_, AppPluginPendingUsers, AppPluginPendingUsersResp> {
+    async fn respond(
+        &mut self,
+        msg: ProtocolMessage,
+        fsm: Arc<Mutex<NoiseFSM>>,
+    ) -> Result<(), ProtocolError> {
+        let req = AppPluginPendingUsers::try_from(msg)?;
+        let remote = {
+            let lock = fsm.lock().await;
+            *lock.remote_peer()
+        };
+        let res = match remote {
+            None => Err(ServerError::BrokerError),
+            Some(remote) => {
+                let sb = BROKER.read().await.get_server_broker()?;
+                let lock = sb.read().await;
+                lock.app_plugin_pending_users(req, &remote).await
             }
         };
         let app_message: AppMessage = match res {

@@ -182,6 +182,31 @@ impl UserStates {
         Ok(done)
     }
 
+    /** The users of that service whose state is pending: Dirty (settings was
+     * edited) or Acknowledged (it was working on it, and may have been interrupted),
+     * activated or not. */
+    pub fn list_pending(
+        storage: &dyn KCVStorage,
+        service_name: &String,
+    ) -> Result<Vec<UserId>, StorageError> {
+        let mut users = vec![];
+        for activated in [true, false] {
+            for status in [ServiceUserStatus::Dirty, ServiceUserStatus::Acknowledged] {
+                let mut key_prefix = blake3::hash(service_name.as_bytes()).as_bytes().to_vec();
+                key_prefix.push(Self::activated_to_byte(activated));
+                key_prefix.push(Self::status_to_byte(status));
+                for (key, _) in
+                    storage.get_all_keys_and_values(Self::PREFIX, Self::KEY_LEN, key_prefix, None, &None)?
+                {
+                    // The user id ends the key:
+                    let id = key.get(key.len().saturating_sub(USER_ID_SIZE)..).ok_or(StorageError::InvalidValue)?;
+                    users.push(from_slice(id)?);
+                }
+            }
+        }
+        Ok(users)
+    }
+
     /** Delete the user state of that user for that service, if any.
      * Returns whether there was one. */
     pub fn delete(

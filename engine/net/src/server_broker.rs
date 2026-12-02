@@ -21,7 +21,7 @@ use ng_repo::errors::*;
 use ng_repo::types::*;
 
 use crate::app_protocol::{
-    AppPluginRegister, AppPluginRegisterResp, AppPluginUserState, AppPluginUserStateResp, AppRequest,
+    AppPluginPendingUsers, AppPluginPendingUsersResp, AppPluginRegister, AppPluginRegisterResp, AppPluginUserState, AppPluginUserStateResp, AppRequest,
     AppSessionStart, AppSessionStartResponse, AppSessionStop, AppPluginSetUserState,
     AppPluginSetUserStateResp, ServiceUserStatus,
 };
@@ -116,6 +116,14 @@ pub trait IServerBroker: Send + Sync {
         req: AppPluginUserState,
         remote_peer_id: &DirectPeerId,
     ) -> Result<AppPluginUserStateResp, ServerError>;
+
+    /** The users of the service served by the plugin connected as `remote_peer_id`
+     * whose state is pending (see UserStates::list_pending). */
+    async fn app_plugin_pending_users(
+        &self,
+        req: AppPluginPendingUsers,
+        remote_peer_id: &DirectPeerId,
+    ) -> Result<AppPluginPendingUsersResp, ServerError>;
 
     /// Sets the status of a user of the service served by the plugin connected as `remote_peer_id`.
     async fn app_plugin_set_user_state(

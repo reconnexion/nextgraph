@@ -2802,6 +2802,8 @@ pub enum AppMessageContentV0 {
     PluginUserStateResp(AppPluginUserStateResp),
     PluginSetUserState(AppPluginSetUserState),
     PluginSetUserStateResp(AppPluginSetUserStateResp),
+    PluginPendingUsers(AppPluginPendingUsers),
+    PluginPendingUsersResp(AppPluginPendingUsersResp),
 }
 
 /// AppMessageV0
@@ -2845,11 +2847,13 @@ impl AppMessage {
                 | AppMessageContentV0::PluginRegisterResp(_)
                 | AppMessageContentV0::PluginUserStateResp(_)
                 | AppMessageContentV0::PluginSetUserStateResp(_)
+                | AppMessageContentV0::PluginPendingUsersResp(_)
                 | AppMessageContentV0::PluginResp(_) =>
                     panic!("it is not a request"),
                 AppMessageContentV0::PluginRegister(req) => req.get_actor(*id),
                 AppMessageContentV0::PluginUserState(req) => req.get_actor(*id),
                 AppMessageContentV0::PluginSetUserState(req) => req.get_actor(*id),
+                AppMessageContentV0::PluginPendingUsers(req) => req.get_actor(*id),
                 AppMessageContentV0::PluginReq(req) => req.get_actor(*id),
             },
         }

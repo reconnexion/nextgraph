@@ -1075,6 +1075,20 @@ impl IServerBroker for ServerBroker {
         Ok(AppPluginUserStateResp::V0(user_state))
     }
 
+    async fn app_plugin_pending_users(
+        &self,
+        _req: AppPluginPendingUsers,
+        peer_id: &DirectPeerId,
+    ) -> Result<AppPluginPendingUsersResp, ServerError> {
+        // A plugin only gets the users of its own service:
+        let service_name = self
+            .service_name_of_peer(peer_id)
+            .await
+            .ok_or(ServerError::PluginNotFound)?;
+        let users = self.storage.service_plugin_list_pending_users(&service_name)?;
+        Ok(AppPluginPendingUsersResp::V0(users))
+    }
+
     async fn app_plugin_set_user_state(
         &self,
         req: AppPluginSetUserState,

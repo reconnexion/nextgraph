@@ -885,6 +885,11 @@ impl RocksDbServerStorage {
         Ok(user_states)
     }
 
+    /// See UserStates::list_pending.
+    pub(crate) fn service_plugin_list_pending_users(&self, service_name: &String) -> Result<Vec<UserId>, StorageError> {
+        UserStates::list_pending(&self.core_storage, service_name)
+    }
+
     /// Is any plugin registered for that service name enabled?
     pub(crate) fn service_plugin_is_enabled(&self, service_name: &String) -> Result<bool, StorageError> {
         Ok(self

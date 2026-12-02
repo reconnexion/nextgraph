@@ -3055,6 +3055,16 @@ pub async fn plugin_user_state(user_id: UserId) -> Result<Option<HydratedUserSta
     Ok(user_state)
 }
 
+/** From a plugin, to get the users whose state is pending: Dirty, or Acknowledged
+ * and perhaps interrupted. Not those already established or failed. */
+pub async fn plugin_list_pending_users() -> Result<Vec<UserId>, NgError> {
+    let broker = get_broker()?.read().await;
+    let response = broker.prepare_request_headless(AppPluginPendingUsers).await?;
+    drop(broker); // Free the lock on LOCAL_BROKER
+    let AppPluginPendingUsersResp::V0(users) = response.await?;
+    Ok(users)
+}
+
 /** From a plugin, to set the status and optionally the state of that user.
  * Refuse with `false` if the state is dirty. */
 pub async fn plugin_set_user_state(
