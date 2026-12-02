@@ -1348,22 +1348,14 @@ impl IServerBroker for ServerBroker {
         user_id: &UserId,
         credentials: &Credentials,
     ) -> Result<bool, ServerError> {
-        // FIXME: on reactivation, the flag is set before the credentials are stored:
-        // if that fails the service stays activated, and retrying is a no-op.
-        let settings_nuri =
-            match self.storage.service_plugin_set_activated_for_user(service_name, user_id, true) {
-                Ok(prev) => {
-                    if prev.activated {
-                        return Ok(false); // Nothing to do
-                    }
-                    Some(prev.content.settings_nuri)
-                }
-                /* The interesting case: when the key and settings do not exist yet.
-                 * We will have to create a new settings document, but first the
-                 * credentials must be stored. */
-                Err(StorageError::NotFound) => None,
-                Err(e) => return Err(e.into()),
-            };
+        let settings_nuri = match self.storage.service_plugin_get_user_state(service_name, user_id)? {
+            Some(prev) if prev.activated => return Ok(false), // Nothing to do
+            Some(prev) => Some(prev.content.settings_nuri),
+            /* The interesting case: when the key and settings do not exist yet.
+             * We will have to create a new settings document, but first the
+             * credentials must be stored. */
+            None => None,
+        };
         /* 1. Store the user credentials, with this service as a holder. In case
          * they are already stored, reuse them (random fields are required for the
          * current verifier).  The gate makes this exclusive. */
@@ -1409,8 +1401,11 @@ impl IServerBroker for ServerBroker {
                     .await?;
                 self.storage
                     .service_plugin_set_user_state(service_name, user_id, &nuri)?;
+                return Ok(true);
             }
         };
+        // 3. Only now flag it activated, so that a failure can be retried
+        self.storage.service_plugin_set_activated_for_user(service_name, user_id, true)?;
         Ok(true)
     }
 
